@@ -5,7 +5,8 @@
   "main": "extension.js",
   "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --import ./tests/helpers/gjs-env.js --test 'tests/**/*.test.js'",
+    "test:smoke": "./tools/smoke-test",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'"

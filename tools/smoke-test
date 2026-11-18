@@ -1,0 +1,100 @@
+#!/bin/bash
+set -euo pipefail
+
+CHECK_BUNDLE=false
+if [ "${1:-}" = "--check-bundle" ]; then
+  CHECK_BUNDLE=true
+fi
+
+echo "[SMOKE] Validating metadata.json..."
+UUID=$(jq -er '.uuid' metadata.json)
+SCHEMA_ID=$(jq -er '."settings-schema"' metadata.json)
+jq -e '."shell-version" | (type == "array" and length > 0)' metadata.json >/dev/null
+jq -e '.version | (type == "number" and . >= 1)' metadata.json >/dev/null
+
+echo "[SMOKE] Validating GSettings schema strictly..."
+glib-compile-schemas --strict --dry-run schemas/
+
+if command -v gjs >/dev/null 2>&1; then
+  echo "[SMOKE] Running GJS ESM & schema runtime verification ($(gjs --version))..."
+  gjs -m src/utils/common.js
+  gjs -m src/utils/logger.js
+  gjs -m src/settings/data.js
+  gjs -m src/utils/shellCompat.js
+  gjs -c "
+    const Gio = imports.gi.Gio;
+    const src = Gio.SettingsSchemaSource.new_from_directory('schemas', null, false);
+    const schema = src.lookup('${SCHEMA_ID}', true);
+    if (!schema) throw new Error('Schema ${SCHEMA_ID} not found in schemas/gschemas.compiled');
+    const expectedKeys = ['effect', 'duration', 'ease-out', 'x-tiles', 'y-tiles', 'enable-logging'];
+    for (const key of expectedKeys) {
+      if (!schema.has_key(key)) {
+        throw new Error('Missing GSettings key: ' + key);
+      }
+    }
+  "
+else
+  echo "[SMOKE] gjs not found; skipping GJS runtime check."
+fi
+
+if command -v gnome-shell >/dev/null 2>&1; then
+  echo "[SMOKE] Detected $(gnome-shell --version)"
+fi
+
+if [ "$CHECK_BUNDLE" = true ]; then
+  ZIP_PATH="dist/${UUID}.zip"
+  echo "[SMOKE] Verifying bundle at ${ZIP_PATH}..."
+  if [ ! -f "$ZIP_PATH" ]; then
+    echo "[SMOKE][ERROR] Expected bundle not found: ${ZIP_PATH}" >&2
+    exit 1
+  fi
+
+  ZIP_BYTES=$(wc -c < "$ZIP_PATH")
+  echo "[SMOKE] Bundle size: ${ZIP_BYTES} bytes"
+  if [ "$ZIP_BYTES" -gt 102400 ]; then
+    echo "[SMOKE][ERROR] Bundle exceeds 100 KB limit (${ZIP_BYTES} bytes); check DIST_FILES for accidental bloat." >&2
+    exit 1
+  fi
+
+  python3 - "$ZIP_PATH" <<'PY'
+import sys
+import zipfile
+
+zip_path = sys.argv[1]
+required = {
+    'extension.js',
+    'prefs.js',
+    'metadata.json',
+    'LICENSE',
+    'schemas/gschemas.compiled',
+    'schemas/org.gnome.shell.extensions.com.github.kyleabaker.gnome-magic-lamp.gschema.xml',
+    'src/abstract/common.js',
+    'src/effects/minimize.js',
+    'src/effects/unminimize.js',
+    'src/settings/data.js',
+    'src/utils/common.js',
+    'src/utils/logger.js',
+    'src/utils/shellCompat.js',
+}
+forbidden_prefixes = ('assets/', 'tests/', 'node_modules/', '.git/')
+forbidden_exact = {'README.md', 'package.json', 'package-lock.json'}
+
+with zipfile.ZipFile(zip_path) as zf:
+    names = set(zf.namelist())
+
+missing = sorted(required - names)
+if missing:
+    raise SystemExit(f"[SMOKE][ERROR] Bundle missing required files: {missing}")
+
+unexpected = sorted(
+    n for n in names
+    if n in forbidden_exact or n.startswith(forbidden_prefixes)
+)
+if unexpected:
+    raise SystemExit(f"[SMOKE][ERROR] Bundle contains excluded files: {unexpected}")
+
+print(f"[SMOKE] Verified {len(names)} bundle entries with zero bloat.")
+PY
+fi
+
+echo "[SMOKE] All smoke checks passed."

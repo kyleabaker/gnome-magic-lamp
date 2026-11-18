@@ -25,6 +25,9 @@
 
 const PREFIX = '[GnomeMagicLamp]';
 
+/**
+ * Conditional console logger gated by the extension's `enable-logging` setting.
+ */
 export const logger = {
   log: (isEnabled, message) => {
     if (!isEnabled) return;
@@ -48,6 +51,10 @@ export const logger = {
 
   error: (isEnabled, message, exception = null) => {
     if (!isEnabled) return;
-    console.error(`${PREFIX} ${message}:\n${exception}`);
+    if (exception !== null && exception !== undefined) {
+      console.error(`${PREFIX} ${message}:\n${exception}`);
+    } else {
+      console.error(`${PREFIX} ${message}`);
+    }
   },
 };

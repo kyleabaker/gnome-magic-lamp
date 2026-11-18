@@ -42,7 +42,12 @@ To build and install this extension from source, ensure you have the standard bu
 
 Run these commands from the project root directory:
 
-- **Build the package:** Creates a distributable `.zip` file in the `dist/` folder.
+- **Run lint, automated tests, and smoke checks:** Verifies formatting, linting, unit/fuzz tests, GJS runtime compatibility, and bundle integrity.
+  ```bash
+  npm run lint && npm test && npm run test:smoke
+  ```
+- **Smoke-test on a new GNOME Shell release (optional):** Launch a nested GNOME Shell session with `dbus-run-session -- gnome-shell --devkit` (GNOME 49+) and verify minimize/unminimize animations with `journalctl /usr/bin/gnome-shell -f`.
+- **Build the package:** Creates a lean, EGO-ready `.zip` file in the `dist/` folder.
   ```bash
   make -f tools/Makefile
   ```

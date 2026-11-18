@@ -63,50 +63,25 @@ export class MagicLampMinimizeEffect extends AbstractCommonMagicLampEffect {
   destroy_actor(actor) {
     if (Main.wm?._shellwm?.original_completed_minimize) {
       Main.wm._shellwm.original_completed_minimize(actor);
+    } else if (Main.wm?._shellwm?.completed_minimize) {
+      Main.wm._shellwm.completed_minimize(actor);
     }
   }
 
   /**
-   * Called on each frame of the animation timeline.
-   * Updates the deformation parameters and triggers redraw.
+   * Updates the deformation parameters `k` and `j` for the given normalized progress.
    *
-   * @param {Clutter.Timeline} timer - Timeline instance.
-   * @param {number} msecs - Milliseconds elapsed.
+   * @param {number} progress - Normalized timeline progress in [0, 1].
    */
-  // eslint-disable-next-line no-unused-vars
-  on_tick_elapsed(timer, _msecs) {
-    if (Main.overview.visible) {
-      this.destroy();
-      return;
-    }
-
-    this.progress = timer.get_progress();
+  update_progress(progress) {
+    const split = this.split > 0 && this.split < 1 ? this.split : 0.3;
 
     this.k =
-      this.progress <= this.split
-        ? easeOutCubic(this.progress / this.split, this.EASE_OUT)
-        : 1;
+      progress <= split ? easeOutCubic(progress / split, this.EASE_OUT) : 1;
 
     this.j =
-      this.progress > this.split
-        ? easeOutCubic(
-            (this.progress - this.split) / (1 - this.split),
-            this.EASE_OUT
-          )
+      progress > split
+        ? easeOutCubic((progress - split) / (1 - split), this.EASE_OUT)
         : 0;
-
-    this.actor?.get_parent?.()?.queue_redraw?.();
-    this.invalidate();
-  }
-
-  /**
-   * Disables default paint volume modification to avoid culling issues.
-   *
-   * @param {Clutter.PaintVolume} pv - Paint volume.
-   * @returns {boolean} Always returns false.
-   */
-  // eslint-disable-next-line no-unused-vars
-  vfunc_modify_paint_volume(_pv) {
-    return false;
   }
 }

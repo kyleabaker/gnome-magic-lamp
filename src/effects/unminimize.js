@@ -61,59 +61,39 @@ export class MagicLampUnminimizeEffect extends AbstractCommonMagicLampEffect {
    * @param {Clutter.Actor} actor - The affected actor.
    */
   destroy_actor(actor) {
-    if (actor?.meta_window && !!actor.meta_window.minimized) {
+    if (actor?.meta_window && Boolean(actor.meta_window.minimized)) {
       actor.meta_window.unminimize();
     }
 
     if (Main.wm?._shellwm?.original_completed_unminimize) {
       Main.wm._shellwm.original_completed_unminimize(actor);
+    } else if (Main.wm?._shellwm?.completed_unminimize) {
+      Main.wm._shellwm.completed_unminimize(actor);
     }
   }
 
   /**
-   * Called on each frame of the animation timeline.
-   * Updates the deformation parameters and redraws the actor.
+   * Updates the deformation parameters `k` and `j` for the given normalized progress.
    *
-   * @param {Clutter.Timeline} timer - Timeline instance.
-   * @param {number} msecs - Milliseconds elapsed.
+   * @param {number} progress - Normalized timeline progress in [0, 1].
    */
-  // eslint-disable-next-line no-unused-vars
-  on_tick_elapsed(timer, _msecs) {
-    if (Main.overview.visible) {
-      this.destroy();
-      return;
-    }
-
-    this.progress = timer.get_progress();
-    const splitPoint = 1 - this.split;
+  update_progress(progress) {
+    const split = this.split > 0 && this.split < 1 ? this.split : 0.3;
+    const splitPoint = 1 - split;
 
     this.k =
       1 -
-      (this.progress > splitPoint
+      (progress > splitPoint
         ? easeOutCubic(
-            (this.progress - splitPoint) / (1 - splitPoint),
+            (progress - splitPoint) / (1 - splitPoint),
             this.EASE_OUT
           )
         : 0);
 
     this.j =
       1 -
-      (this.progress <= splitPoint
-        ? easeOutCubic(this.progress / splitPoint, this.EASE_OUT)
+      (progress <= splitPoint
+        ? easeOutCubic(progress / splitPoint, this.EASE_OUT)
         : 1);
-
-    this.actor?.get_parent?.()?.queue_redraw?.();
-    this.invalidate();
-  }
-
-  /**
-   * Disables default paint volume modification to avoid culling issues.
-   *
-   * @param {Clutter.PaintVolume} pv - Paint volume.
-   * @returns {boolean} Always returns false.
-   */
-  // eslint-disable-next-line no-unused-vars
-  vfunc_modify_paint_volume(_pv) {
-    return false;
   }
 }

@@ -1,6 +1,5 @@
 # === Node & JavaScript tools ===
 node_modules/
-package-lock.json
 .package-lock.json
 npm-debug.log*
 yarn-error.log

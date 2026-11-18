@@ -50,7 +50,7 @@ mkdir -p "$DIST_DIR"
 # ---------------------------
 # Copy files to dist
 # ---------------------------
-DIST_PATHS=("assets" "schemas" "src" "extension.js" "LICENSE" "metadata.json" "prefs.js" "README.md")
+DIST_PATHS=("schemas" "src" "extension.js" "LICENSE" "metadata.json" "prefs.js")
 
 for path in "${DIST_PATHS[@]}"; do
     if [ -e "$path" ]; then

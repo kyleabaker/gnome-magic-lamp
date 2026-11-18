@@ -32,8 +32,14 @@ jobs:
       - name: Check Code Formatting (Lint)
         run: npx prettier --check '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'
 
+      - name: Run Unit and Fuzz Tests
+        run: npm test
+
       - name: Build Extension
         run: make -f tools/Makefile
+
+      - name: Run GNOME Shell & Bundle Smoke Checks
+        run: ./tools/smoke-test --check-bundle
 
       - name: Get UUID and Version
         id: meta

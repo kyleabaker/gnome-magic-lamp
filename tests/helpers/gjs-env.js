@@ -1,0 +1,519 @@
+/*
+ * GNOME Magic Lamp for GNOME Shell
+ *
+ * Copyright (C) 2025
+ *     Kyle Baker <https://github.com/kyleabaker/gnome-magic-lamp>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+'use strict';
+
+import { registerHooks } from 'node:module';
+
+export const mockState = {
+  monitors: [{ x: 0, y: 0, width: 1920, height: 1080 }],
+  primaryMonitor: { x: 0, y: 0, width: 1920, height: 1080 },
+  overviewVisible: false,
+  dashBox: null,
+  dashRedisplay: null,
+  windowTrackerApp: null,
+  windowActors: [],
+  layoutDirection: 1, // LTR
+  monitorScale: 1,
+  reset() {
+    this.monitors = [{ x: 0, y: 0, width: 1920, height: 1080 }];
+    this.primaryMonitor = this.monitors[0];
+    this.overviewVisible = false;
+    this.dashBox = null;
+    this.dashRedisplay = null;
+    this.windowTrackerApp = null;
+    this.windowActors = [];
+    this.layoutDirection = 1;
+    this.monitorScale = 1;
+  },
+};
+
+class SignalEmitter {
+  constructor() {
+    this._signals = new Map();
+    this._nextSignalId = 1;
+  }
+
+  connect(name, callback) {
+    const id = this._nextSignalId++;
+    this._signals.set(id, { name, callback });
+    return id;
+  }
+
+  disconnect(id) {
+    this._signals.delete(id);
+  }
+
+  emit(name, ...args) {
+    for (const { name: sigName, callback } of this._signals.values()) {
+      if (sigName === name) {
+        callback(this, ...args);
+      }
+    }
+  }
+}
+
+export class MockTimeline extends SignalEmitter {
+  constructor({ actor, duration } = {}) {
+    super();
+    this.actor = actor;
+    this.duration = duration;
+    this.started = false;
+    this.stopped = false;
+    this._progress = 0;
+  }
+
+  start() {
+    this.started = true;
+  }
+
+  stop() {
+    this.stopped = true;
+  }
+
+  get_progress() {
+    return this._progress;
+  }
+
+  setProgress(p) {
+    this._progress = p;
+  }
+}
+
+export class MockDeformEffect {
+  constructor(...args) {
+    this._actor = null;
+    this._tiles = [1, 1];
+    this.invalidated = 0;
+    if (typeof this._init === 'function') {
+      this._init(...args);
+    }
+  }
+
+  _init() {}
+
+  vfunc_set_actor(actor) {
+    this._actor = actor;
+  }
+
+  get_actor() {
+    return this._actor;
+  }
+
+  get actor() {
+    return this._actor;
+  }
+
+  set_n_tiles(x, y) {
+    this._tiles = [x, y];
+  }
+
+  invalidate() {
+    this.invalidated++;
+  }
+}
+
+export class MockActor extends SignalEmitter {
+  constructor({
+    x = 100,
+    y = 100,
+    width = 800,
+    height = 600,
+    parent = null,
+    metaWindow = null,
+  } = {}) {
+    super();
+    this._x = x;
+    this._y = y;
+    this._width = width;
+    this._height = height;
+    this._parent = parent;
+    this.meta_window = metaWindow;
+    this.visible = true;
+    this._effects = new Map();
+  }
+
+  get_x() {
+    return this._x;
+  }
+
+  get_y() {
+    return this._y;
+  }
+
+  get_size() {
+    return [this._width, this._height];
+  }
+
+  get_parent() {
+    return this._parent;
+  }
+
+  show() {
+    this.visible = true;
+  }
+
+  hide() {
+    this.visible = false;
+  }
+
+  add_effect_with_name(name, effect) {
+    this._effects.set(name, effect);
+    effect.vfunc_set_actor(this);
+  }
+
+  get_effect(name) {
+    return this._effects.get(name) || null;
+  }
+
+  remove_effect(effect) {
+    for (const [name, eff] of this._effects.entries()) {
+      if (eff === effect) {
+        this._effects.delete(name);
+        effect.vfunc_set_actor(null);
+        break;
+      }
+    }
+  }
+}
+
+export class MockContainer {
+  constructor(name = 'container') {
+    this.name = name;
+    this.children = [];
+    this.redrawCount = 0;
+  }
+
+  add_child(actor) {
+    if (!this.children.includes(actor)) {
+      this.children.push(actor);
+    }
+    actor._parent = this;
+  }
+
+  remove_child(actor) {
+    const idx = this.children.indexOf(actor);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+    }
+    if (actor._parent === this) {
+      actor._parent = null;
+    }
+  }
+
+  queue_redraw() {
+    this.redrawCount++;
+  }
+}
+
+export const MainMock = {
+  uiGroup: new MockContainer('uiGroup'),
+  layoutManager: new (class extends SignalEmitter {
+    get monitors() {
+      return mockState.monitors;
+    }
+
+    get primaryMonitor() {
+      return mockState.primaryMonitor;
+    }
+  })(),
+  overview: {
+    get visible() {
+      return mockState.overviewVisible;
+    },
+    get dash() {
+      if (!mockState.dashBox) return null;
+      return {
+        _box: mockState.dashBox,
+        _redisplay: () => mockState.dashRedisplay?.(),
+      };
+    },
+  },
+  wm: {
+    _shouldAnimateActor: () => true,
+    _shellwm: {
+      completed_minimize: () => {},
+      completed_unminimize: () => {},
+    },
+  },
+};
+
+globalThis.global = {
+  window_manager: new SignalEmitter(),
+  get_window_actors: () => mockState.windowActors,
+  display: {
+    get_monitor_scale: () => mockState.monitorScale,
+    get_current_layout_direction: () => mockState.layoutDirection,
+  },
+};
+
+globalThis.__GJS_MOCKS__ = {
+  GObject: {
+    registerClass: (cls) => cls,
+  },
+  Clutter: {
+    DeformEffect: MockDeformEffect,
+    Timeline: MockTimeline,
+    TextDirection: {
+      NONE: 0,
+      LTR: 1,
+      RTL: 2,
+    },
+  },
+  St: {
+    Side: {
+      TOP: 0,
+      RIGHT: 1,
+      BOTTOM: 2,
+      LEFT: 3,
+    },
+  },
+  Shell: {
+    WindowTracker: {
+      get_default: () => ({
+        get_window_app: (metaWin) =>
+          typeof mockState.windowTrackerApp === 'function'
+            ? mockState.windowTrackerApp(metaWin)
+            : mockState.windowTrackerApp,
+      }),
+    },
+  },
+  Main: MainMock,
+  Extension: class Extension {
+    constructor(settings = null) {
+      this._settings = settings;
+    }
+
+    getSettings() {
+      return this._settings;
+    }
+  },
+  ExtensionPreferences: class ExtensionPreferences {
+    constructor(settings = null) {
+      this._settings = settings;
+    }
+
+    getSettings() {
+      return this._settings;
+    }
+  },
+  Adw: {
+    HeaderBar: class HeaderBar {
+      constructor() {
+        this.packedStart = [];
+      }
+
+      pack_start(widget) {
+        this.packedStart.push(widget);
+      }
+
+      *[Symbol.iterator]() {}
+    },
+    PreferencesPage: class PreferencesPage {
+      static new() {
+        return new PreferencesPage();
+      }
+
+      constructor() {
+        this.title = '';
+        this.groups = [];
+      }
+
+      set_title(title) {
+        this.title = title;
+      }
+
+      add(group) {
+        this.groups.push(group);
+      }
+    },
+    PreferencesGroup: class PreferencesGroup {
+      static new() {
+        return new PreferencesGroup();
+      }
+
+      constructor() {
+        this.title = '';
+        this.rows = [];
+      }
+
+      set_title(title) {
+        this.title = title;
+      }
+
+      add(row) {
+        this.rows.push(row);
+      }
+    },
+    ActionRow: class ActionRow {
+      static new() {
+        return new ActionRow();
+      }
+
+      constructor() {
+        this.title = '';
+        this.suffixes = [];
+      }
+
+      set_title(title) {
+        this.title = title;
+      }
+
+      add_suffix(widget) {
+        this.suffixes.push(widget);
+      }
+    },
+  },
+  Gtk: {
+    Align: { END: 2, CENTER: 3 },
+    PositionType: { RIGHT: 1 },
+    Adjustment: class Adjustment {
+      constructor(props = {}) {
+        Object.assign(this, props);
+      }
+    },
+    Button: class Button extends SignalEmitter {
+      constructor(props = {}) {
+        super();
+        Object.assign(this, props);
+        this.iconName = '';
+      }
+
+      set_icon_name(name) {
+        this.iconName = name;
+      }
+    },
+    Scale: class Scale extends SignalEmitter {
+      constructor(props = {}) {
+        super();
+        Object.assign(this, props);
+        this.value = 0;
+        this.drawValue = false;
+        this.sizeRequest = [0, 0];
+      }
+
+      set_draw_value(val) {
+        this.drawValue = Boolean(val);
+      }
+
+      set_value(val) {
+        this.value = Number(val);
+      }
+
+      get_value() {
+        return this.value;
+      }
+
+      set_size_request(w, h) {
+        this.sizeRequest = [w, h];
+      }
+    },
+    ComboBoxText: class ComboBoxText extends SignalEmitter {
+      constructor(props = {}) {
+        super();
+        Object.assign(this, props);
+        this.items = [];
+        this.activeIndex = -1;
+      }
+
+      append_text(text) {
+        this.items.push(String(text));
+      }
+
+      set_active(index) {
+        if (typeof index !== 'number' || !Number.isInteger(index)) {
+          throw new TypeError(
+            `Gtk.ComboBoxText.set_active expected integer index, got ${typeof index}`
+          );
+        }
+        this.activeIndex = index;
+      }
+
+      get_active_text() {
+        return this.items[this.activeIndex] ?? null;
+      }
+    },
+    Switch: class Switch extends SignalEmitter {
+      constructor(props = {}) {
+        super();
+        Object.assign(this, props);
+        this.active = false;
+      }
+
+      set_active(val) {
+        this.active = Boolean(val);
+      }
+
+      get_active() {
+        return this.active;
+      }
+
+      set_valign(align) {
+        this.valign = align;
+      }
+    },
+  },
+};
+
+const MODULE_MAP = {
+  'gi://GObject': 'export default globalThis.__GJS_MOCKS__.GObject;',
+  'gi://Clutter': 'export default globalThis.__GJS_MOCKS__.Clutter;',
+  'gi://St': 'export default globalThis.__GJS_MOCKS__.St;',
+  'gi://Shell': 'export default globalThis.__GJS_MOCKS__.Shell;',
+  'gi://Adw': 'export default globalThis.__GJS_MOCKS__.Adw;',
+  'gi://Gtk': 'export default globalThis.__GJS_MOCKS__.Gtk;',
+  'resource:///org/gnome/shell/ui/main.js':
+    'export const uiGroup = globalThis.__GJS_MOCKS__.Main.uiGroup; export const layoutManager = globalThis.__GJS_MOCKS__.Main.layoutManager; export const overview = globalThis.__GJS_MOCKS__.Main.overview; export const wm = globalThis.__GJS_MOCKS__.Main.wm;',
+  'resource:///org/gnome/shell/extensions/extension.js':
+    'export const Extension = globalThis.__GJS_MOCKS__.Extension;',
+  'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js':
+    'export const ExtensionPreferences = globalThis.__GJS_MOCKS__.ExtensionPreferences;',
+};
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (Object.hasOwn(MODULE_MAP, specifier)) {
+      return {
+        url: `data:text/javascript,${encodeURIComponent(MODULE_MAP[specifier])}`,
+        shortCircuit: true,
+      };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+export function createMockGioSettings(initial = {}) {
+  const store = {
+    effect: 'default',
+    duration: 400,
+    'ease-out': false,
+    'x-tiles': 20,
+    'y-tiles': 20,
+    'enable-logging': false,
+    ...initial,
+  };
+
+  return {
+    store,
+    get_string: (k) => store[k],
+    set_string: (k, v) => {
+      store[k] = v;
+    },
+    get_double: (k) => store[k],
+    set_double: (k, v) => {
+      store[k] = v;
+    },
+    get_boolean: (k) => store[k],
+    set_boolean: (k, v) => {
+      store[k] = v;
+    },
+  };
+}

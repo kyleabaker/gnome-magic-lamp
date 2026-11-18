@@ -25,11 +25,28 @@
  */
 'use strict';
 
+export const EFFECT_OPTIONS = Object.freeze(['default', 'sine']);
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  EFFECT: 'default',
+  DURATION: 400,
+  EASE_OUT: false,
+  X_TILES: 20,
+  Y_TILES: 20,
+  ENABLE_LOGGING: false,
+});
+
+export const SETTING_RANGES = Object.freeze({
+  DURATION: Object.freeze({ min: 100, max: 1000 }),
+  X_TILES: Object.freeze({ min: 3, max: 50 }),
+  Y_TILES: Object.freeze({ min: 3, max: 50 }),
+});
+
 /**
- * Create the settings data object for the extension preferences window
+ * Create the settings data object for the extension and preferences window.
  *
- * @param {*} settings
- * @returns settings data object
+ * @param {object} settings - Gio.Settings instance.
+ * @returns {Record<string, { get: () => any, set: (v: any) => void }>} Settings data accessor object.
  */
 export function createSettingsData(settings) {
   const stringKeys = [['EFFECT', 'effect']];
@@ -49,22 +66,22 @@ export function createSettingsData(settings) {
 
   for (const [prop, key] of stringKeys) {
     data[prop] = {
-      get: () => settings.get_string(key),
-      set: (v) => settings.set_string(key, v),
+      get: () => settings?.get_string?.(key) ?? DEFAULT_SETTINGS[prop],
+      set: (v) => settings?.set_string?.(key, String(v)),
     };
   }
 
   for (const [prop, key] of doubleKeys) {
     data[prop] = {
-      get: () => settings.get_double(key),
-      set: (v) => settings.set_double(key, v),
+      get: () => settings?.get_double?.(key) ?? DEFAULT_SETTINGS[prop],
+      set: (v) => settings?.set_double?.(key, Number(v)),
     };
   }
 
   for (const [prop, key] of booleanKeys) {
     data[prop] = {
-      get: () => settings.get_boolean(key),
-      set: (v) => settings.set_boolean(key, v),
+      get: () => settings?.get_boolean?.(key) ?? DEFAULT_SETTINGS[prop],
+      set: (v) => settings?.set_boolean?.(key, Boolean(v)),
     };
   }
 

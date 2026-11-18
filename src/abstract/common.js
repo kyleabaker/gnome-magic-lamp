@@ -31,7 +31,29 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {
+  DEFAULT_SETTINGS,
+  EFFECT_OPTIONS,
+  SETTING_RANGES,
+} from '../settings/data.js';
 import { logger } from '../utils/logger.js';
+
+/**
+ * Clamp and sanitize a numeric setting value.
+ *
+ * @param {number} value - Raw setting value.
+ * @param {number} min - Minimum allowed value.
+ * @param {number} max - Maximum allowed value.
+ * @param {number} fallback - Default fallback if non-finite.
+ * @param {boolean} [round=false] - Whether to round to the nearest integer.
+ * @returns {number} Sanitized number within [min, max].
+ */
+function sanitizeNumber(value, min, max, fallback, round = false) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  const clamped = Math.max(min, Math.min(max, num));
+  return round ? Math.round(clamped) : clamped;
+}
 
 /**
  * AbstractCommonMagicLampEffect
@@ -47,15 +69,20 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
 
     this.settingsData = params.settingsData;
     this.getIcon = params.getIcon;
-    if (typeof this.getIcon === 'function') {
-      this.icon = this.getIcon() || this._createRect();
-    } else {
-      this.icon = this._createRect();
-    }
+    const rawIcon =
+      typeof this.getIcon === 'function' ? this.getIcon() : undefined;
+    this.icon = rawIcon
+      ? {
+          x: Number(rawIcon.x) || 0,
+          y: Number(rawIcon.y) || 0,
+          width: Math.max(0, Number(rawIcon.width) || 0),
+          height: Math.max(0, Number(rawIcon.height) || 0),
+        }
+      : this._createRect();
 
     this.monitor = this._createRect();
     this.iconMonitor = this._createRect();
-    this.window = { ...this._createRect(), scale: 1 };
+    this.window = this._createRect();
     this.isMinimizeEffect = false;
     this.progress = 0;
     this.k = 0;
@@ -68,15 +95,43 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     this.toTheBorder = true;
     this._deformSide = null;
     this._originalParent = null;
+    this._isDestroying = false;
+    this._isDetaching = false;
 
     this.EPSILON = 40;
 
-    this.EFFECT = this.settingsData?.EFFECT?.get?.() || 'default'; //'default' - 'sine'
-    this.DURATION = this.settingsData?.DURATION?.get?.() || 400;
-    this.EASE_OUT = !!this.settingsData?.EASE_OUT?.get?.() || false;
-    this.X_TILES = this.settingsData?.X_TILES?.get?.() || 20;
-    this.Y_TILES = this.settingsData?.Y_TILES?.get?.() || 20;
-    this.ENABLE_LOGGING = this.settingsData?.ENABLE_LOGGING?.get?.() || false;
+    const rawEffect = this.settingsData?.EFFECT?.get?.();
+    this.EFFECT = EFFECT_OPTIONS.includes(rawEffect)
+      ? rawEffect
+      : DEFAULT_SETTINGS.EFFECT;
+
+    this.DURATION = sanitizeNumber(
+      this.settingsData?.DURATION?.get?.(),
+      10,
+      10000,
+      DEFAULT_SETTINGS.DURATION
+    );
+    this.EASE_OUT = Boolean(
+      this.settingsData?.EASE_OUT?.get?.() ?? DEFAULT_SETTINGS.EASE_OUT
+    );
+    this.X_TILES = sanitizeNumber(
+      this.settingsData?.X_TILES?.get?.(),
+      SETTING_RANGES.X_TILES.min,
+      100,
+      DEFAULT_SETTINGS.X_TILES,
+      true
+    );
+    this.Y_TILES = sanitizeNumber(
+      this.settingsData?.Y_TILES?.get?.(),
+      SETTING_RANGES.Y_TILES.min,
+      100,
+      DEFAULT_SETTINGS.Y_TILES,
+      true
+    );
+    this.ENABLE_LOGGING = Boolean(
+      this.settingsData?.ENABLE_LOGGING?.get?.() ??
+      DEFAULT_SETTINGS.ENABLE_LOGGING
+    );
 
     this.initialized = false;
   }
@@ -87,6 +142,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
 
   vfunc_set_actor(actor) {
     if (!actor) {
+      this._isDetaching = true;
       this.destroy();
       super.vfunc_set_actor(actor);
       return;
@@ -99,9 +155,10 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
 
     const monitorIndex = actor?.meta_window?.get_monitor?.() ?? 0;
     this.monitor =
-      Main.layoutManager.monitors[monitorIndex] ||
-      Main.layoutManager.primaryMonitor ||
-      Main.layoutManager.monitors[0];
+      Main.layoutManager?.monitors?.[monitorIndex] ||
+      Main.layoutManager?.primaryMonitor ||
+      Main.layoutManager?.monitors?.[0] ||
+      this._createRect();
 
     // Read geometry BEFORE re-parenting
     [this.window.x, this.window.y] = [
@@ -115,21 +172,21 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
 
     // Re-parent to Main.uiGroup to escape monitor clipping bounds
     this._originalParent = actor.get_parent();
-    if (this._originalParent && this._originalParent !== Main.uiGroup) {
+    if (
+      this._originalParent &&
+      Main.uiGroup &&
+      this._originalParent !== Main.uiGroup
+    ) {
       this._originalParent.remove_child(actor);
       Main.uiGroup.add_child(actor);
     }
 
     // Scale factor helps avoid crazy-fast durations for small windows and slow for big ones for a more consistent perception.
-    const scaleFactor = Math.max(
-      0.75,
-      Math.min(
-        1.5,
-        (this.window.width * this.window.height) /
-          (this.monitor.width * this.monitor.height)
-      )
-    );
-    const duration = this.DURATION * scaleFactor;
+    const windowArea = Math.max(0, this.window.width * this.window.height);
+    const monitorArea = this.monitor.width * this.monitor.height;
+    const areaRatio = monitorArea > 0 ? windowArea / monitorArea : 1;
+    const scaleFactor = Math.max(0.75, Math.min(1.5, areaRatio));
+    const duration = Math.max(1, Math.round(this.DURATION * scaleFactor));
 
     this.timerId = new Clutter.Timeline({
       actor,
@@ -146,10 +203,9 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     this.timerId.start();
 
     // Safely abort/destroy animation if monitor layout changes mid-flight
-    this._monitorsChangedId = Main.layoutManager.connect(
-      'monitors-changed',
-      () => this.destroy()
-    );
+    this._monitorsChangedId =
+      Main.layoutManager?.connect?.('monitors-changed', () => this.destroy()) ??
+      null;
 
     logger.log(this.ENABLE_LOGGING, 'Extension initialized.');
   }
@@ -160,13 +216,13 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       this.icon.y = this.monitor.y + this.monitor.height;
     }
 
-    for (let [i, monitor] of Main.layoutManager.monitors.entries()) {
-      const scale = global.display?.get_monitor_scale?.(i) || 1;
+    const monitors = Main.layoutManager?.monitors || [];
+    for (const monitor of monitors) {
       if (
         this.icon.x >= monitor.x &&
-        this.icon.x <= monitor.x + monitor.width * scale &&
+        this.icon.x <= monitor.x + monitor.width &&
         this.icon.y >= monitor.y &&
-        this.icon.y <= monitor.y + monitor.height * scale
+        this.icon.y <= monitor.y + monitor.height
       ) {
         this.iconMonitor = monitor;
         break;
@@ -186,22 +242,24 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   _determineIconSide() {
-    const { width, height } = this.monitor;
+    const { width, height } = this.iconMonitor;
+    const iconRelX = this.icon.x + this.monitor.x - this.iconMonitor.x;
+    const iconRelY = this.icon.y + this.monitor.y - this.iconMonitor.y;
 
-    if (this.icon.y + this.icon.height >= height - this.EPSILON) {
+    if (iconRelY + this.icon.height >= height - this.EPSILON) {
       this.iconPosition = St.Side.BOTTOM;
       if (this.toTheBorder) {
         this.icon.y =
           this.iconMonitor.y + this.iconMonitor.height - this.monitor.y;
         this.icon.height = 0;
       }
-    } else if (this.icon.x <= this.EPSILON) {
+    } else if (iconRelX <= this.EPSILON) {
       this.iconPosition = St.Side.LEFT;
       if (this.toTheBorder) {
         this.icon.x = this.iconMonitor.x - this.monitor.x;
         this.icon.width = 0;
       }
-    } else if (this.icon.x + this.icon.width >= width - this.EPSILON) {
+    } else if (iconRelX + this.icon.width >= width - this.EPSILON) {
       this.iconPosition = St.Side.RIGHT;
       if (this.toTheBorder) {
         this.icon.x =
@@ -221,7 +279,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       this.iconPosition === St.Side.TOP &&
       global.display?.get_current_layout_direction?.() ===
         Clutter.TextDirection.RTL &&
-      this.icon.x > this.monitor.width / 2 // Heuristic: icon is on the right side
+      iconRelX > width / 2 // Heuristic: icon is on the right side
     ) {
       this.iconPosition = St.Side.RIGHT;
     }
@@ -251,7 +309,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     this._isDestroying = true;
 
     if (this._monitorsChangedId) {
-      Main.layoutManager.disconnect(this._monitorsChangedId);
+      Main.layoutManager?.disconnect?.(this._monitorsChangedId);
       this._monitorsChangedId = null;
     }
 
@@ -272,11 +330,6 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
 
     const actor = this.get_actor();
     if (actor) {
-      if (this.paintEvent) {
-        actor.disconnect(this.paintEvent);
-        this.paintEvent = null;
-      }
-
       // Restore original parent safely before removing the effect
       if (this._originalParent && this._originalParent !== Main.uiGroup) {
         if (
@@ -287,24 +340,60 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
             Main.uiGroup.remove_child(actor);
             this._originalParent.add_child(actor);
           } catch (e) {
-            logger.log(
+            logger.warn(
               this.ENABLE_LOGGING,
-              `[destroy] Failed to restore original parent: ${e.message}`
+              `[destroy] Failed to restore original parent: ${e?.message ?? e}`
             );
           }
         }
         this._originalParent = null;
       }
 
-      actor.remove_effect(this);
+      if (!this._isDetaching) {
+        actor.remove_effect(this);
+      }
       this.destroy_actor(actor);
     }
   }
 
   // eslint-disable-next-line no-unused-vars
   destroy_actor(_actor) {} // NOSONAR
+
   // eslint-disable-next-line no-unused-vars
-  on_tick_elapsed(_timer, _msecs) {} // NOSONAR
+  update_progress(_progress) {} // NOSONAR
+
+  /**
+   * Called on each frame of the animation timeline.
+   * Updates the deformation parameters and triggers redraw.
+   *
+   * @param {Clutter.Timeline} timer - Timeline instance.
+   * @param {number} _msecs - Milliseconds elapsed.
+   */
+  // eslint-disable-next-line no-unused-vars
+  on_tick_elapsed(timer, _msecs) {
+    if (Main.overview?.visible) {
+      this.destroy();
+      return;
+    }
+
+    this.progress = timer.get_progress();
+    this.update_progress(this.progress);
+
+    const currentActor = this.get_actor?.() ?? this.actor;
+    currentActor?.get_parent?.()?.queue_redraw?.();
+    this.invalidate();
+  }
+
+  /**
+   * Disables default paint volume modification to avoid culling issues.
+   *
+   * @param {Clutter.PaintVolume} _pv - Paint volume.
+   * @returns {boolean} Always returns false.
+   */
+  // eslint-disable-next-line no-unused-vars
+  vfunc_modify_paint_volume(_pv) {
+    return false;
+  }
 
   vfunc_deform_vertex(w, h, v) {
     if (
@@ -320,13 +409,16 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   _deformLeft(v, propX, propY) {
-    const width = this.window.width - this.icon.width + this.window.x * this.k;
+    const borderOffsetX = this.iconMonitor.x - this.monitor.x;
+    const windowRelX = this.window.x - borderOffsetX;
+    const rawWidth = this.window.width - this.icon.width + windowRelX * this.k;
+    const width = rawWidth !== 0 ? rawWidth : 1;
     const x = (width - this.j * width) * v.tx;
     const y =
       (v.ty * this.window.height * (x + (width - x) * (1 - this.k))) / width +
       (v.ty * this.icon.height * (width - x)) / width;
 
-    const offsetX = this.icon.width - this.window.x * this.k;
+    const offsetX = this.icon.width - windowRelX * this.k;
     const offsetY =
       (this.icon.y - this.window.y) * ((width - x) / width) * this.k;
     const effectY =
@@ -345,8 +437,11 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   _deformTop(v, propX, propY) {
-    const height =
-      this.window.height - this.icon.height + this.window.y * this.k;
+    const borderOffsetY = this.iconMonitor.y - this.monitor.y;
+    const windowRelY = this.window.y - borderOffsetY;
+    const rawHeight =
+      this.window.height - this.icon.height + windowRelY * this.k;
+    const height = rawHeight !== 0 ? rawHeight : 1;
     const y = (height - this.j * height) * v.ty;
     const x =
       (v.tx * this.window.width * (y + (height - y) * (1 - this.k))) / height +
@@ -354,7 +449,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
 
     const offsetX =
       (this.icon.x - this.window.x) * ((height - y) / height) * this.k;
-    const offsetY = this.icon.height - this.window.y * this.k;
+    const offsetY = this.icon.height - windowRelY * this.k;
     const effectX =
       this.EFFECT === 'sine'
         ? ((Math.sin((y / height) * Math.PI * 4) * this.window.width) / 14) *
@@ -371,16 +466,16 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   _deformRight(v, propX, propY) {
+    const rightBorderX =
+      this.iconMonitor.x + this.iconMonitor.width - this.monitor.x;
     const expandWidth =
-      this.iconMonitor.width -
-      this.icon.width -
-      this.window.x -
-      this.window.width;
-    const fullWidth =
-      this.iconMonitor.width -
+      rightBorderX - this.icon.width - this.window.x - this.window.width;
+    const rawFullWidth =
+      rightBorderX -
       this.icon.width -
       this.window.x -
       expandWidth * (1 - this.k);
+    const fullWidth = rawFullWidth !== 0 ? rawFullWidth : 1;
     const width = fullWidth - this.j * fullWidth;
 
     const x = v.tx * width;
@@ -393,7 +488,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       v.ty * (this.window.height - this.icon.height) * (1 - this.k) * v.tx;
 
     const offsetX =
-      this.iconMonitor.width -
+      rightBorderX -
       this.icon.width -
       this.window.x -
       width -
@@ -419,16 +514,16 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   _deformBottom(v, propX, propY) {
+    const bottomBorderY =
+      this.iconMonitor.y + this.iconMonitor.height - this.monitor.y;
     const expandHeight =
-      this.iconMonitor.height -
-      this.icon.height -
-      this.window.y -
-      this.window.height;
-    const fullHeight =
-      this.iconMonitor.height -
+      bottomBorderY - this.icon.height - this.window.y - this.window.height;
+    const rawFullHeight =
+      bottomBorderY -
       this.icon.height -
       this.window.y -
       expandHeight * (1 - this.k);
+    const fullHeight = rawFullHeight !== 0 ? rawFullHeight : 1;
     const height = fullHeight - this.j * fullHeight;
 
     const y = v.ty * height;
@@ -441,7 +536,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       (this.icon.x - this.window.x) * (y / fullHeight) * this.k +
       (this.icon.x - this.window.x) * this.j;
     const offsetY =
-      this.iconMonitor.height -
+      bottomBorderY -
       this.icon.height -
       this.window.y -
       height -
