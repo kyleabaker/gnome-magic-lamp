@@ -1,3 +1,4 @@
 #!/bin/bash
+set -euo pipefail
 
-./tools/update && make -f tools/Makefile && make -f tools/Makefile install
+./tools/update && make -f tools/Makefile install

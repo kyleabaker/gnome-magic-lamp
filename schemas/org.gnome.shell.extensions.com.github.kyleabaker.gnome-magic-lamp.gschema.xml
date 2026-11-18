@@ -7,33 +7,40 @@
     <key type="s" name="effect">
       <default>"default"</default>
       <summary>Effect</summary>
-      <description />
+      <description>
+        Deformation wave style for the Magic Lamp
+        animation ("default" or "sine").
+      </description>
     </key>
 
     <key type="d" name="duration">
       <default>400</default>
       <summary>Duration</summary>
-      <description />
+      <description>Base animation duration in milliseconds.</description>
     </key>
 
     <key type="b" name="ease-out">
       <default>false</default>
       <summary>Ease Out</summary>
       <description>
-        Enable East Out behavior for smoother effect animation.
+        Enable Ease Out behavior for smoother effect animation.
       </description>
     </key>
 
     <key type="d" name="x-tiles">
       <default>20.0</default>
       <summary>X Tiles</summary>
-      <description />
+      <description>
+        Horizontal mesh tile resolution for window deformation.
+      </description>
     </key>
 
     <key type="d" name="y-tiles">
       <default>20.0</default>
       <summary>Y Tiles</summary>
-      <description />
+      <description>
+        Vertical mesh tile resolution for window deformation.
+      </description>
     </key>
 
     <key type="b" name="enable-logging">

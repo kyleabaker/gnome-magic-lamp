@@ -30,7 +30,12 @@ import Gtk from 'gi://Gtk';
 
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-import { createSettingsData } from './src/settings/data.js';
+import {
+  createSettingsData,
+  DEFAULT_SETTINGS,
+  EFFECT_OPTIONS,
+  SETTING_RANGES,
+} from './src/settings/data.js';
 
 /**
  * Preferences window for GNOME Magic Lamp
@@ -58,14 +63,14 @@ export default class Prefs extends ExtensionPreferences {
       group1,
       'Effect',
       settingsData.EFFECT,
-      ['default', 'sine']
+      EFFECT_OPTIONS
     );
     this.durationSlider = this.addSlider(
       group1,
       'Duration (ms)',
       settingsData.DURATION,
-      100,
-      1000,
+      SETTING_RANGES.DURATION.min,
+      SETTING_RANGES.DURATION.max,
       0
     );
     this.easeOutSwitch = this.addBooleanSwitch(
@@ -82,16 +87,16 @@ export default class Prefs extends ExtensionPreferences {
       group2,
       'X Tiles',
       settingsData.X_TILES,
-      3,
-      50,
+      SETTING_RANGES.X_TILES.min,
+      SETTING_RANGES.X_TILES.max,
       0
     );
     this.yTilesSlider = this.addSlider(
       group2,
       'Y Tiles',
       settingsData.Y_TILES,
-      3,
-      50,
+      SETTING_RANGES.Y_TILES.min,
+      SETTING_RANGES.Y_TILES.max,
       0
     );
     page.add(group2);
@@ -122,19 +127,20 @@ export default class Prefs extends ExtensionPreferences {
     button.set_icon_name('edit-clear');
 
     button.connect('clicked', () => {
-      settingsData.EFFECT.set('default');
-      settingsData.DURATION.set(400);
-      settingsData.EASE_OUT.set(false);
-      settingsData.X_TILES.set(20);
-      settingsData.Y_TILES.set(20);
-      settingsData.ENABLE_LOGGING.set(false);
+      settingsData.EFFECT.set(DEFAULT_SETTINGS.EFFECT);
+      settingsData.DURATION.set(DEFAULT_SETTINGS.DURATION);
+      settingsData.EASE_OUT.set(DEFAULT_SETTINGS.EASE_OUT);
+      settingsData.X_TILES.set(DEFAULT_SETTINGS.X_TILES);
+      settingsData.Y_TILES.set(DEFAULT_SETTINGS.Y_TILES);
+      settingsData.ENABLE_LOGGING.set(DEFAULT_SETTINGS.ENABLE_LOGGING);
 
-      this.effectComboBox.set_active(settingsData.EFFECT.get());
+      const effectIndex = EFFECT_OPTIONS.indexOf(settingsData.EFFECT.get());
+      this.effectComboBox.set_active(effectIndex >= 0 ? effectIndex : 0);
       this.durationSlider.set_value(settingsData.DURATION.get());
-      this.easeOutSwitch.set_value(settingsData.EASE_OUT.get());
+      this.easeOutSwitch.set_active(settingsData.EASE_OUT.get());
       this.xTilesSlider.set_value(settingsData.X_TILES.get());
       this.yTilesSlider.set_value(settingsData.Y_TILES.get());
-      this.enableLoggingSwitch.set_value(settingsData.ENABLE_LOGGING.get());
+      this.enableLoggingSwitch.set_active(settingsData.ENABLE_LOGGING.get());
     });
 
     const header = this.findWidgetByType(window.get_content(), Adw.HeaderBar);
@@ -156,7 +162,12 @@ export default class Prefs extends ExtensionPreferences {
   addSlider(group, labelText, settingsData, lower, upper, decimalDigits) {
     const scale = new Gtk.Scale({
       digits: decimalDigits,
-      adjustment: new Gtk.Adjustment({ lower, upper }),
+      adjustment: new Gtk.Adjustment({
+        lower,
+        upper,
+        step_increment: 1,
+        page_increment: 10,
+      }),
       value_pos: Gtk.PositionType.RIGHT,
       hexpand: true,
       halign: Gtk.Align.END,
@@ -167,7 +178,7 @@ export default class Prefs extends ExtensionPreferences {
 
     scale.connect('value-changed', (sw) => {
       const newval = sw.get_value();
-      if (newval != settingsData.get()) {
+      if (newval !== settingsData.get()) {
         settingsData.set(newval);
       }
     });
@@ -181,12 +192,12 @@ export default class Prefs extends ExtensionPreferences {
   }
 
   /**
-   * Add slider
+   * Add combo box
    *
    * @param {Adw.PreferencesGroup} group
    * @param {string} labelText
    * @param {Object} settingsData
-   * @param {Object} values
+   * @param {readonly string[]} values
    */
   addComboBox(group, labelText, settingsData, values) {
     const combo = new Gtk.ComboBoxText({
@@ -227,7 +238,7 @@ export default class Prefs extends ExtensionPreferences {
 
     gtkSwitch.connect('state-set', (sw) => {
       const newval = sw.get_active();
-      if (newval != settingsData.get()) {
+      if (newval !== settingsData.get()) {
         settingsData.set(newval);
       }
     });
@@ -244,9 +255,13 @@ export default class Prefs extends ExtensionPreferences {
    * Find widget by type
    *
    * @param {object} parent
-   * @param {object} type
+   * @param {Function} type
    */
   findWidgetByType(parent, type) {
+    if (!parent || typeof parent[Symbol.iterator] !== 'function') {
+      return null;
+    }
+
     for (const child of [...parent]) {
       if (child instanceof type) return child;
 

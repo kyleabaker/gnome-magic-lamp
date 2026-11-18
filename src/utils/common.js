@@ -23,8 +23,18 @@
  */
 'use strict';
 
+/**
+ * Applies a cubic ease-out curve to a normalized progress value `t` in [0, 1].
+ * Clamps non-finite or out-of-range inputs to [0, 1] to prevent deformation overshoot or NaN propagation.
+ *
+ * @param {number} t - Normalized progress value between 0 and 1.
+ * @param {boolean} isEnabled - Whether cubic ease-out is enabled; when false, returns clamped linear progress.
+ * @returns {number} Eased progress value in [0, 1].
+ */
 export function easeOutCubic(t, isEnabled) {
-  if (!isEnabled) return t;
-  const inv = 1 - t;
+  if (!Number.isFinite(t)) return 0;
+  const clamped = t < 0 ? 0 : t > 1 ? 1 : t;
+  if (!isEnabled) return clamped;
+  const inv = 1 - clamped;
   return 1 - inv * inv * inv;
 }

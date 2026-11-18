@@ -1,0 +1,343 @@
+/*
+ * GNOME Magic Lamp for GNOME Shell
+ *
+ * Copyright (C) 2025
+ *     Kyle Baker <https://github.com/kyleabaker/gnome-magic-lamp>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+'use strict';
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  mockState,
+  MainMock,
+  MockActor,
+  MockContainer,
+  createMockGioSettings,
+} from './helpers/gjs-env.js';
+
+import { createSettingsData, DEFAULT_SETTINGS } from '../src/settings/data.js';
+import { AbstractCommonMagicLampEffect } from '../src/abstract/common.js';
+import { MagicLampMinimizeEffect } from '../src/effects/minimize.js';
+import { MagicLampUnminimizeEffect } from '../src/effects/unminimize.js';
+
+const St = globalThis.__GJS_MOCKS__.St;
+const Clutter = globalThis.__GJS_MOCKS__.Clutter;
+
+test('AbstractCommonMagicLampEffect: sanitizes and clamps adversarial GSettings values', () => {
+  mockState.reset();
+  const badSettings = createSettingsData(
+    createMockGioSettings({
+      effect: 'malicious-invalid-effect',
+      duration: -500,
+      'ease-out': 1,
+      'x-tiles': -10,
+      'y-tiles': 999999.7,
+      'enable-logging': 0,
+    })
+  );
+
+  const effect = new AbstractCommonMagicLampEffect({
+    settingsData: badSettings,
+  });
+
+  assert.equal(effect.EFFECT, DEFAULT_SETTINGS.EFFECT);
+  assert.equal(effect.DURATION, DEFAULT_SETTINGS.DURATION);
+  assert.equal(effect.EASE_OUT, true);
+  assert.equal(effect.X_TILES, DEFAULT_SETTINGS.X_TILES);
+  assert.equal(effect.Y_TILES, 100);
+  assert.equal(effect.ENABLE_LOGGING, false);
+
+  // NaN duration and fractional tile counts
+  const nanSettings = createSettingsData(
+    createMockGioSettings({
+      duration: NaN,
+      'x-tiles': 15.6,
+      'y-tiles': 2.1,
+    })
+  );
+  const effect2 = new AbstractCommonMagicLampEffect({
+    settingsData: nanSettings,
+  });
+  assert.equal(effect2.DURATION, DEFAULT_SETTINGS.DURATION);
+  assert.equal(effect2.X_TILES, 16);
+  assert.equal(effect2.Y_TILES, 3);
+});
+
+test('AbstractCommonMagicLampEffect: multi-monitor & HiDPI icon side detection and RTL fallback', () => {
+  mockState.reset();
+  // Two 1920x1080 monitors side-by-side with HiDPI scale = 2
+  const mon0 = { x: 0, y: 0, width: 1920, height: 1080 };
+  const mon1 = { x: 1920, y: 0, width: 1920, height: 1080 };
+  mockState.monitors = [mon0, mon1];
+  mockState.primaryMonitor = mon0;
+  mockState.monitorScale = 2;
+
+  // Window on Monitor 1, icon at bottom of Monitor 1
+  const parent = new MockContainer('window_group');
+  const actorOnMon1 = new MockActor({
+    x: 2200,
+    y: 200,
+    width: 800,
+    height: 600,
+    parent,
+    metaWindow: { get_monitor: () => 1 },
+  });
+  parent.add_child(actorOnMon1);
+
+  const bottomEffect = new MagicLampMinimizeEffect({
+    getIcon: () => ({ x: 2800, y: 1050, width: 48, height: 48 }),
+  });
+  actorOnMon1.add_effect_with_name('min', bottomEffect);
+  assert.equal(bottomEffect.iconMonitor, mon1);
+  assert.equal(bottomEffect.iconPosition, St.Side.BOTTOM);
+  bottomEffect.destroy();
+
+  // Window on Monitor 1, icon at TOP of Monitor 0 (cross-monitor!)
+  const crossTopEffect = new MagicLampMinimizeEffect({
+    getIcon: () => ({ x: 900, y: 10, width: 48, height: 48 }),
+  });
+  actorOnMon1.add_effect_with_name('min', crossTopEffect);
+  assert.equal(crossTopEffect.iconMonitor, mon0);
+  assert.equal(crossTopEffect.iconPosition, St.Side.TOP);
+  crossTopEffect.destroy();
+
+  // Window on Monitor 0, icon at LEFT of Monitor 0
+  const leftEffect = new MagicLampMinimizeEffect({
+    getIcon: () => ({ x: 10, y: 500, width: 48, height: 48 }),
+  });
+  actorOnMon1.add_effect_with_name('min', leftEffect);
+  assert.equal(leftEffect.iconMonitor, mon0);
+  assert.equal(leftEffect.iconPosition, St.Side.LEFT);
+  leftEffect.destroy();
+
+  // Window on Monitor 0, icon at RIGHT of Monitor 0
+  const rightEffect = new MagicLampMinimizeEffect({
+    getIcon: () => ({ x: 1890, y: 500, width: 48, height: 48 }),
+  });
+  actorOnMon1.add_effect_with_name('min', rightEffect);
+  assert.equal(rightEffect.iconMonitor, mon0);
+  assert.equal(rightEffect.iconPosition, St.Side.RIGHT);
+  rightEffect.destroy();
+
+  // RTL layout override when icon is on the right half and classified as TOP
+  mockState.layoutDirection = Clutter.TextDirection.RTL;
+  const rtlEffect = new MagicLampMinimizeEffect({
+    getIcon: () => ({ x: 1400, y: 200, width: 48, height: 48 }),
+  });
+  actorOnMon1.add_effect_with_name('min', rtlEffect);
+  assert.equal(rtlEffect.iconPosition, St.Side.RIGHT);
+  rtlEffect.destroy();
+});
+
+test('AbstractCommonMagicLampEffect: re-parents actor to Main.uiGroup and restores original parent on destroy', () => {
+  mockState.reset();
+  const windowGroup = new MockContainer('window_group');
+  const actor = new MockActor({
+    x: 100,
+    y: 100,
+    width: 800,
+    height: 600,
+    parent: windowGroup,
+    metaWindow: { get_monitor: () => 0 },
+  });
+  windowGroup.add_child(actor);
+
+  const effect = new MagicLampMinimizeEffect({
+    getIcon: () => ({ x: 960, y: 1060, width: 48, height: 48 }),
+  });
+
+  actor.add_effect_with_name('minimize', effect);
+  assert.equal(actor.get_parent(), MainMock.uiGroup);
+
+  // Trigger timeline completion
+  effect.timerId.emit('completed');
+  assert.equal(actor.get_parent(), windowGroup);
+  assert.equal(actor.get_effect('minimize'), null);
+});
+
+test('AbstractCommonMagicLampEffect: external detachment via vfunc_set_actor(null) does not re-enter remove_effect', () => {
+  mockState.reset();
+  const windowGroup = new MockContainer('window_group');
+  const actor = new MockActor({
+    x: 100,
+    y: 100,
+    width: 800,
+    height: 600,
+    parent: windowGroup,
+    metaWindow: { get_monitor: () => 0 },
+  });
+  windowGroup.add_child(actor);
+
+  let removeEffectCalls = 0;
+  const origRemoveEffect = actor.remove_effect.bind(actor);
+  actor.remove_effect = (eff) => {
+    removeEffectCalls++;
+    origRemoveEffect(eff);
+  };
+
+  const effect = new MagicLampMinimizeEffect({
+    getIcon: () => ({ x: 960, y: 1060, width: 48, height: 48 }),
+  });
+  actor.add_effect_with_name('minimize', effect);
+
+  // Detach externally via actor.remove_effect (which calls vfunc_set_actor(null))
+  actor.remove_effect(effect);
+  assert.equal(removeEffectCalls, 1);
+  assert.equal(actor.get_parent(), windowGroup);
+});
+
+test('AbstractCommonMagicLampEffect: aborts cleanly on monitors-changed or when Main.overview becomes visible', () => {
+  mockState.reset();
+  const windowGroup = new MockContainer('window_group');
+  const actor = new MockActor({
+    parent: windowGroup,
+    metaWindow: { get_monitor: () => 0 },
+  });
+  windowGroup.add_child(actor);
+
+  const effect1 = new MagicLampMinimizeEffect();
+  actor.add_effect_with_name('minimize', effect1);
+  MainMock.layoutManager.emit('monitors-changed');
+  assert.equal(effect1._isDestroying, true);
+  assert.equal(actor.get_effect('minimize'), null);
+
+  // Overview visible during frame tick
+  const effect2 = new MagicLampMinimizeEffect();
+  actor.add_effect_with_name('minimize', effect2);
+  mockState.overviewVisible = true;
+  effect2.timerId.emit('new-frame', 16);
+  assert.equal(effect2._isDestroying, true);
+  assert.equal(actor.get_effect('minimize'), null);
+});
+
+test('MagicLampMinimizeEffect & MagicLampUnminimizeEffect: progress split and completion callbacks', () => {
+  mockState.reset();
+  let completedMinimizeCount = 0;
+  let completedUnminimizeCount = 0;
+  let metaUnminimizeCount = 0;
+
+  MainMock.wm._shellwm.original_completed_minimize = () => {
+    completedMinimizeCount++;
+  };
+  MainMock.wm._shellwm.original_completed_unminimize = () => {
+    completedUnminimizeCount++;
+  };
+
+  const windowGroup = new MockContainer('window_group');
+  const actor = new MockActor({
+    parent: windowGroup,
+    metaWindow: {
+      get_monitor: () => 0,
+      minimized: true,
+      unminimize: () => {
+        metaUnminimizeCount++;
+      },
+    },
+  });
+  windowGroup.add_child(actor);
+
+  const minEffect = new MagicLampMinimizeEffect();
+  actor.add_effect_with_name('minimize', minEffect);
+  assert.equal(minEffect.vfunc_modify_paint_volume({}), false);
+
+  minEffect.timerId.setProgress(0.15);
+  minEffect.timerId.emit('new-frame', 16);
+  assert.ok(minEffect.k > 0 && minEffect.k < 1);
+  assert.equal(minEffect.j, 0);
+
+  minEffect.timerId.setProgress(0.65);
+  minEffect.timerId.emit('new-frame', 32);
+  assert.equal(minEffect.k, 1);
+  assert.ok(minEffect.j > 0 && minEffect.j < 1);
+
+  minEffect.destroy();
+  assert.equal(completedMinimizeCount, 1);
+
+  const unminEffect = new MagicLampUnminimizeEffect();
+  actor.add_effect_with_name('unminimize', unminEffect);
+  assert.equal(unminEffect.vfunc_modify_paint_volume({}), false);
+
+  unminEffect.timerId.setProgress(0.35);
+  unminEffect.timerId.emit('new-frame', 16);
+  assert.equal(unminEffect.k, 1);
+  assert.ok(unminEffect.j > 0 && unminEffect.j < 1);
+
+  unminEffect.timerId.setProgress(0.85);
+  unminEffect.timerId.emit('new-frame', 32);
+  assert.ok(unminEffect.k > 0 && unminEffect.k < 1);
+  assert.equal(unminEffect.j, 0);
+
+  unminEffect.destroy();
+  assert.equal(metaUnminimizeCount, 1);
+  assert.equal(completedUnminimizeCount, 1);
+});
+
+test('Fuzz & property-based test: vfunc_deform_vertex never produces NaN or Infinity across all sides, effects, and offscreen bounds', () => {
+  mockState.reset();
+  const iconsBySide = [
+    { x: 960, y: 1070, width: 48, height: 48 }, // BOTTOM
+    { x: 5, y: 500, width: 48, height: 48 }, // LEFT
+    { x: 1900, y: 500, width: 48, height: 48 }, // RIGHT
+    { x: 960, y: 10, width: 48, height: 48 }, // TOP
+  ];
+
+  // Include normal, partially off-screen, and zero-crossing window geometries
+  const windowConfigs = [
+    { x: 100, y: 100, width: 800, height: 600 },
+    { x: -400, y: -300, width: 400, height: 300 }, // Triggers rawWidth === 0 / rawHeight === 0 at k=1!
+    { x: 1920, y: 1080, width: 400, height: 300 }, // Triggers rawFullWidth === 0 / rawFullHeight === 0 at k=1!
+    { x: 0, y: 0, width: 1920, height: 1080 },
+    { x: -800, y: -600, width: 400, height: 300 }, // Crosses 0 at k=0.5!
+  ];
+
+  for (const effectMode of ['default', 'sine']) {
+    const settingsData = createSettingsData(
+      createMockGioSettings({ effect: effectMode, 'ease-out': true })
+    );
+
+    for (const icon of iconsBySide) {
+      for (const winCfg of windowConfigs) {
+        const actor = new MockActor({
+          ...winCfg,
+          parent: new MockContainer(),
+          metaWindow: { get_monitor: () => 0 },
+        });
+
+        const effect = new MagicLampMinimizeEffect({
+          settingsData,
+          getIcon: () => ({ ...icon }),
+        });
+        actor.add_effect_with_name('min', effect);
+
+        for (const progress of [0, 0.15, 0.3, 0.5, 0.75, 1]) {
+          effect.update_progress(progress);
+
+          for (const tx of [0, 0.25, 0.5, 0.75, 1]) {
+            for (const ty of [0, 0.25, 0.5, 0.75, 1]) {
+              const vertex = { tx, ty, x: 0, y: 0 };
+              effect.vfunc_deform_vertex(winCfg.width, winCfg.height, vertex);
+
+              assert.ok(
+                Number.isFinite(vertex.x),
+                `Non-finite vertex.x=${vertex.x} for mode=${effectMode}, side=${effect.iconPosition}, progress=${progress}`
+              );
+              assert.ok(
+                Number.isFinite(vertex.y),
+                `Non-finite vertex.y=${vertex.y} for mode=${effectMode}, side=${effect.iconPosition}, progress=${progress}`
+              );
+            }
+          }
+        }
+
+        effect.destroy();
+      }
+    }
+  }
+});

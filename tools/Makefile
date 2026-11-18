@@ -27,7 +27,8 @@ GNOME_EXTENSIONS := gnome-extensions
 METADATA := metadata.json
 DIST_DIR := ./dist
 SCHEMAS_DIR := schemas
-DIST_FILES := assets schemas src extension.js LICENSE metadata.json prefs.js README.md
+DIST_FILES := schemas src extension.js LICENSE metadata.json prefs.js
+SMOKE_TEST := ./tools/smoke-test
 
 # Colors for logging
 BLUE := \033[1;34m
@@ -37,81 +38,93 @@ NC := \033[0m
 
 # Helper functions
 define log_info
-    echo -e '$(BLUE)[INFO]$(NC) $1'
+    echo -e "$(BLUE)[INFO]$(NC) $1"
 endef
 
 define log_warn
-    echo -e '$(YELLOW)[WARN]$(NC) $1'
+    echo -e "$(YELLOW)[WARN]$(NC) $1"
 endef
 
 define log_error
-    echo -e '$(RED)[ERROR]$(NC) $1'
+    echo -e "$(RED)[ERROR]$(NC) $1"
 endef
 
-# Read UUID from metadata.json (evaluated lazily)
-UUID = $(shell $(JQ) -r .uuid $(METADATA))
-ZIPNAME = $(UUID).zip
-ZIP_PATH = $(DIST_DIR)/$(ZIPNAME)
+# Read UUID from metadata.json (evaluated once)
+UUID := $(shell $(JQ) -r .uuid $(METADATA))
+ZIPNAME := $(UUID).zip
+ZIP_PATH := $(DIST_DIR)/$(ZIPNAME)
 
 # ---------------------------
 # Targets
 # ---------------------------
 
-.PHONY: all check format lint schemas clean build zip install
+.PHONY: all check format lint test smoke schemas clean build zip install
 
 all: zip
 
-# Check required commands
+# Check required build commands
 check:
-	@for cmd in $(NPM) $(JQ) $(GLIB_COMPILE_SCHEMAS) $(ZIP) $(GNOME_EXTENSIONS); do \
-		command -v $$cmd >/dev/null 2>&1 || { $(call log_error, "$$cmd is required but not installed."); exit 1; }; \
+	@for cmd in $(NPM) $(JQ) $(GLIB_COMPILE_SCHEMAS) $(ZIP); do \
+		command -v $$cmd >/dev/null 2>&1 || { $(call log_error,$$cmd is required but not installed.); exit 1; }; \
 	done
 
 # Format code
 format: check
-	@$(call log_info, "Formatting code...")
+	@$(call log_info,Formatting code...)
 	$(NPM) run format
 
 # Lint code
 lint: format
-	@$(call log_info, "Running lint...")
+	@$(call log_info,Running lint...)
 	$(NPM) run lint
+
+# Run unit and fuzz tests
+test: lint
+	@$(call log_info,Running tests...)
+	$(NPM) test
+
+# Run GNOME Shell / GJS / bundle smoke checks
+smoke: zip
+	@$(call log_info,Running smoke checks...)
+	$(SMOKE_TEST) --check-bundle
 
 # Compile schemas
 schemas: check
 	@if [ -d "$(SCHEMAS_DIR)" ]; then \
-		$(call log_info, "Compiling schemas..."); \
-		$(GLIB_COMPILE_SCHEMAS) "$(SCHEMAS_DIR)/"; \
+		$(call log_info,Compiling schemas...); \
+		$(GLIB_COMPILE_SCHEMAS) --strict "$(SCHEMAS_DIR)/"; \
 	fi
 
 # Clean dist folder
 clean:
-	@$(call log_info, "Clearing dist folder...")
+	@$(call log_info,Clearing dist folder...)
 	rm -rf "$(DIST_DIR)"
 
 # Prepare dist folder
-build: lint schemas clean
-	@$(call log_info, Preparing dist folder...)
+build: test schemas clean
+	@$(call log_info,Preparing dist folder...)
 	mkdir -p "$(DIST_DIR)"
 	@for path in $(DIST_FILES); do \
 		if [ -e "$$path" ]; then \
 			cp -r "$$path" "$(DIST_DIR)/$$path"; \
-			$(call log_info, Copied $$path to $(DIST_DIR)/$$path); \
+			$(call log_info,Copied $$path to $(DIST_DIR)/$$path); \
 		else \
-			$(call log_warn, $$path does not exist, skipping.); \
+			$(call log_warn,$$path does not exist, skipping.); \
 		fi \
 	done
 
 # Create zip package
 zip: build
-	@$(call log_info, "Creating zip package...")
+	@$(call log_info,Creating zip package...)
 	(cd "$(DIST_DIR)" && $(ZIP) -r "$(ZIPNAME)" . >/dev/null)
-	@$(call log_info, "Packaged as: $(ZIP_PATH)")
+	@$(call log_info,Packaged as: $(ZIP_PATH))
+	@$(SMOKE_TEST) --check-bundle
 
 # Install and enable extension
 install: zip
-	@$(call log_info, "Installing GNOME extension...")
+	@command -v $(GNOME_EXTENSIONS) >/dev/null 2>&1 || { $(call log_error,$(GNOME_EXTENSIONS) is required for installation.); exit 1; }
+	@$(call log_info,Installing GNOME extension...)
 	$(GNOME_EXTENSIONS) install "$(ZIP_PATH)" --force
-	@$(call log_info, "Enabling GNOME extension...")
+	@$(call log_info,Enabling GNOME extension...)
 	$(GNOME_EXTENSIONS) enable "$(UUID)"
-	@$(call log_info, "Build and install complete. Please restart GNOME Shell (Alt+F2, r) or log out/in.")
+	@$(call log_info,Build and install complete. Please restart GNOME Shell (Alt+F2, r) or log out/in.)
