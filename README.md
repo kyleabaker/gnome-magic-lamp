@@ -21,7 +21,7 @@ curl -s https://api.github.com/repos/kyleabaker/gnome-magic-lamp/releases/latest
 && rm extension.zip
 ```
 
-> **Note:** After running this, you must **restart GNOME Shell** (Alt+F2, type `r`, Enter) or log out/in for the extension to appear in your list. Then, enable it via the "Extensions" app.
+> **Note:** After running this, log out and log back in (or on legacy Xorg, press `Alt+F2`, type `r`, and press `Enter`) for the extension to appear in your list. Then, enable it via the "Extensions" app.
 
 ### Contributions
 
@@ -60,8 +60,8 @@ Run these commands from the project root directory:
 
 GNOME requires a session refresh to detect new local extensions:
 
-- **Xorg:** Press `Alt` + `F2`, type `r`, and press `Enter`.
-- **Wayland:** Log out and log back in.
+- **Wayland (GNOME 49+ default):** Log out and log back in.
+- **Legacy Xorg:** Press `Alt` + `F2`, type `r`, and press `Enter`.
 - **Enable:** Use the **Extensions** app or run:
   ```bash
   gnome-extensions enable gnome-magic-lamp@kyleabaker.github.com
@@ -71,7 +71,7 @@ GNOME requires a session refresh to detect new local extensions:
 
 To share a new version on the GitHub Releases tab:
 
-1.  **Update Version:** Increment the `version` field in `metadata.json`.
+1.  **Update Version:** Increment the integer `version` field in `metadata.json` (and optionally `package.json`).
 2.  **Generate Bundle:** Run `make -f tools/Makefile` to generate the latest `.zip` in the `dist/` directory.
 3.  **Publish on GitHub:**
     - Navigate to **Releases** > **Draft a new release**.
@@ -83,7 +83,7 @@ To share a new version on the GitHub Releases tab:
 
 This project uses GitHub Actions to automate the creation of releases. When you are ready to publish a new version, follow these steps:
 
-1. **Update Version:** Increment the `version` field in `metadata.json` (and ensure your changes are committed).
+1. **Update Version:** Increment the integer `version` field in `metadata.json` (GNOME Extensions requires a positive integer; ensure your changes are committed).
 2. **Tag the Release:** Create a new git tag and push it to GitHub.
 
 ```bash
@@ -106,8 +106,8 @@ git push origin main --tags
 
 In case of update error please restart GNOME Shell via:
 
-- **Xorg:** Press `Alt` + `F2`, type `r`, and press `Enter`.
-- **Wayland:** Log out and log back in.
+- **Wayland (GNOME 49+ default):** Log out and log back in.
+- **Legacy Xorg:** Press `Alt` + `F2`, type `r`, and press `Enter`.
 
 ## License
 

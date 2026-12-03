@@ -33,27 +33,33 @@ import { logger } from './logger.js';
  */
 
 /**
- * Patches private GNOME Shell window manager animation hooks to suppress stock
- * minimize/unminimize animations while the Magic Lamp effect runs.
- * Only replaces methods that actually exist as functions on the target objects.
+ * Patches private GNOME Shell window manager animation hooks atomically to suppress
+ * stock minimize/unminimize animations while the Magic Lamp effect runs.
+ * Only patches when all required hooks exist as functions on the target objects.
  *
  * @param {object} wm - `Main.wm` instance.
  * @param {boolean} isLoggingEnabled - Whether diagnostic logging is enabled.
+ * @returns {boolean} True when all required WM hooks were patched atomically.
  */
 export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
-  if (!wm) {
+  const shellwm = wm?._shellwm;
+  if (
+    typeof wm?._shouldAnimateActor !== 'function' ||
+    typeof shellwm?.completed_minimize !== 'function' ||
+    typeof shellwm?.completed_unminimize !== 'function'
+  ) {
     logger.warn(
       isLoggingEnabled,
-      '[shellCompat] Main.wm is unavailable; skipping window manager hooks.'
+      '[shellCompat] Required Main.wm / _shellwm hooks unavailable; skipping patch.'
     );
-    return;
+    return false;
   }
 
-  if (typeof wm._shouldAnimateActor === 'function') {
+  if (!wm._shouldAnimateActor._isMagicLampWrapper) {
     if (!wm.original_shouldAnimateActor) {
       wm.original_shouldAnimateActor = wm._shouldAnimateActor;
     }
-    wm._shouldAnimateActor = (actor, types) => {
+    const wrappedShouldAnimateActor = (actor, types) => {
       const stack = new Error().stack;
       if (
         stack?.includes('_minimizeWindow') ||
@@ -63,45 +69,21 @@ export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
       }
       return wm.original_shouldAnimateActor?.call(wm, actor, types) ?? true;
     };
-  } else {
-    logger.warn(
-      isLoggingEnabled,
-      '[shellCompat] Main.wm._shouldAnimateActor is unavailable or changed.'
-    );
+    wrappedShouldAnimateActor._isMagicLampWrapper = true;
+    wm._shouldAnimateActor = wrappedShouldAnimateActor;
   }
 
-  const shellwm = wm._shellwm;
-  if (!shellwm) {
-    logger.warn(
-      isLoggingEnabled,
-      '[shellCompat] Main.wm._shellwm is unavailable; completion hooks not patched.'
-    );
-    return;
+  if (!shellwm.original_completed_minimize) {
+    shellwm.original_completed_minimize = shellwm.completed_minimize;
   }
+  shellwm.completed_minimize = () => {};
 
-  if (typeof shellwm.completed_minimize === 'function') {
-    if (!shellwm.original_completed_minimize) {
-      shellwm.original_completed_minimize = shellwm.completed_minimize;
-    }
-    shellwm.completed_minimize = () => {};
-  } else {
-    logger.warn(
-      isLoggingEnabled,
-      '[shellCompat] Main.wm._shellwm.completed_minimize is unavailable or changed.'
-    );
+  if (!shellwm.original_completed_unminimize) {
+    shellwm.original_completed_unminimize = shellwm.completed_unminimize;
   }
+  shellwm.completed_unminimize = () => {};
 
-  if (typeof shellwm.completed_unminimize === 'function') {
-    if (!shellwm.original_completed_unminimize) {
-      shellwm.original_completed_unminimize = shellwm.completed_unminimize;
-    }
-    shellwm.completed_unminimize = () => {};
-  } else {
-    logger.warn(
-      isLoggingEnabled,
-      '[shellCompat] Main.wm._shellwm.completed_unminimize is unavailable or changed.'
-    );
-  }
+  return true;
 }
 
 /**
@@ -128,6 +110,42 @@ export function restoreWindowManagerHooks(wm) {
   if (typeof shellwm.original_completed_unminimize === 'function') {
     shellwm.completed_unminimize = shellwm.original_completed_unminimize;
     shellwm.original_completed_unminimize = null;
+  }
+}
+
+/**
+ * Invokes the original (or fallback) GNOME Shell minimize completion hook
+ * so Mutter finishes hiding the window actor.
+ *
+ * @param {object} wm - `Main.wm` instance.
+ * @param {object} actor - Window actor being minimized.
+ */
+export function completeWindowManagerMinimize(wm, actor) {
+  const shellwm = wm?._shellwm;
+  if (!shellwm) return;
+
+  if (typeof shellwm.original_completed_minimize === 'function') {
+    shellwm.original_completed_minimize(actor);
+  } else if (typeof shellwm.completed_minimize === 'function') {
+    shellwm.completed_minimize(actor);
+  }
+}
+
+/**
+ * Invokes the original (or fallback) GNOME Shell unminimize completion hook
+ * so Mutter finishes restoring the window actor.
+ *
+ * @param {object} wm - `Main.wm` instance.
+ * @param {object} actor - Window actor being unminimized.
+ */
+export function completeWindowManagerUnminimize(wm, actor) {
+  const shellwm = wm?._shellwm;
+  if (!shellwm) return;
+
+  if (typeof shellwm.original_completed_unminimize === 'function') {
+    shellwm.original_completed_unminimize(actor);
+  } else if (typeof shellwm.completed_unminimize === 'function') {
+    shellwm.completed_unminimize(actor);
   }
 }
 
@@ -179,6 +197,7 @@ export function findDashIconForWindow(
     const app =
       dashElement?._delegate?.app ??
       dashElement?.child?._delegate?.app ??
+      dashElement?.child?.app ??
       dashElement?.app;
     const appId = app?.get_id?.();
 
@@ -195,7 +214,7 @@ export function findDashIconForWindow(
         if (
           Number.isFinite(x) &&
           Number.isFinite(y) &&
-          (x > 0 || y > 0) &&
+          (x !== 0 || y !== 0) &&
           width > 0 &&
           height > 0
         ) {

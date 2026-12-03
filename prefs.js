@@ -44,10 +44,11 @@ export default class Prefs extends ExtensionPreferences {
   /**
    * Fill preferences window
    *
-   * @param {Gtk.Window} window
+   * @param {Adw.PreferencesWindow} window
    */
   fillPreferencesWindow(window) {
-    const settingsData = createSettingsData(this.getSettings());
+    const settings = this.getSettings();
+    const settingsData = createSettingsData(settings);
 
     const width = 750;
     const height = 500;
@@ -59,13 +60,13 @@ export default class Prefs extends ExtensionPreferences {
     // Group 1: Animation type and duration
     const group1 = Adw.PreferencesGroup.new();
     group1.set_title('Animation');
-    this.effectComboBox = this.addComboBox(
+    const effectComboRow = this.addComboRow(
       group1,
       'Effect',
       settingsData.EFFECT,
       EFFECT_OPTIONS
     );
-    this.durationSlider = this.addSlider(
+    const durationSlider = this.addSlider(
       group1,
       'Duration (ms)',
       settingsData.DURATION,
@@ -73,7 +74,7 @@ export default class Prefs extends ExtensionPreferences {
       SETTING_RANGES.DURATION.max,
       0
     );
-    this.easeOutSwitch = this.addBooleanSwitch(
+    const easeOutSwitch = this.addBooleanSwitch(
       group1,
       'Ease Out',
       settingsData.EASE_OUT
@@ -83,7 +84,7 @@ export default class Prefs extends ExtensionPreferences {
     // Group 2: Tile grid
     const group2 = Adw.PreferencesGroup.new();
     group2.set_title('Tile Resolution');
-    this.xTilesSlider = this.addSlider(
+    const xTilesSlider = this.addSlider(
       group2,
       'X Tiles',
       settingsData.X_TILES,
@@ -91,7 +92,7 @@ export default class Prefs extends ExtensionPreferences {
       SETTING_RANGES.X_TILES.max,
       0
     );
-    this.yTilesSlider = this.addSlider(
+    const yTilesSlider = this.addSlider(
       group2,
       'Y Tiles',
       settingsData.Y_TILES,
@@ -101,30 +102,84 @@ export default class Prefs extends ExtensionPreferences {
     );
     page.add(group2);
 
-    // Settings group 3: Enable Logging
+    // Settings group 3: Logging & Reset
     const group3 = Adw.PreferencesGroup.new();
-    this.enableLoggingSwitch = this.addBooleanSwitch(
+    const enableLoggingSwitch = this.addBooleanSwitch(
       group3,
       'Enable Logging',
       settingsData.ENABLE_LOGGING
     );
+
+    const controls = {
+      effectComboRow,
+      durationSlider,
+      easeOutSwitch,
+      xTilesSlider,
+      yTilesSlider,
+      enableLoggingSwitch,
+    };
+
+    const syncControlsFromSettings = () => {
+      const effectIndex = EFFECT_OPTIONS.indexOf(settingsData.EFFECT.get());
+      const resolvedIndex = effectIndex >= 0 ? effectIndex : 0;
+      if (effectComboRow.get_selected() !== resolvedIndex) {
+        effectComboRow.set_selected(resolvedIndex);
+      }
+
+      const duration = settingsData.DURATION.get();
+      if (durationSlider.get_value() !== duration) {
+        durationSlider.set_value(duration);
+      }
+
+      const easeOut = Boolean(settingsData.EASE_OUT.get());
+      if (easeOutSwitch.get_active() !== easeOut) {
+        easeOutSwitch.set_active(easeOut);
+      }
+
+      const xTiles = settingsData.X_TILES.get();
+      if (xTilesSlider.get_value() !== xTiles) {
+        xTilesSlider.set_value(xTiles);
+      }
+
+      const yTiles = settingsData.Y_TILES.get();
+      if (yTilesSlider.get_value() !== yTiles) {
+        yTilesSlider.set_value(yTiles);
+      }
+
+      const enableLogging = Boolean(settingsData.ENABLE_LOGGING.get());
+      if (enableLoggingSwitch.get_active() !== enableLogging) {
+        enableLoggingSwitch.set_active(enableLogging);
+      }
+    };
+
+    this.addResetRow(group3, settingsData, syncControlsFromSettings);
     page.add(group3);
 
-    // Reset button
-    this.addResetButton(window, settingsData);
+    const changedId = settings?.connect?.('changed', syncControlsFromSettings);
+    if (changedId && typeof window.connect === 'function') {
+      window.connect('close-request', () => {
+        settings?.disconnect?.(changedId);
+        return false;
+      });
+    }
 
     window.add(page);
+    return controls;
   }
 
   /**
-   * Add reset button
+   * Add a standard Libadwaita reset row instead of walking private window internals.
    *
-   * @param {Gtk.Window} window
+   * @param {Adw.PreferencesGroup} group
    * @param {Object} settingsData
+   * @param {Function} onReset
    */
-  addResetButton(window, settingsData) {
-    const button = new Gtk.Button({ vexpand: true, valign: Gtk.Align.END });
-    button.set_icon_name('edit-clear');
+  addResetRow(group, settingsData, onReset) {
+    const button = new Gtk.Button({
+      label: 'Reset',
+      valign: Gtk.Align.CENTER,
+      tooltip_text: 'Reset to Defaults',
+    });
 
     button.connect('clicked', () => {
       settingsData.EFFECT.set(DEFAULT_SETTINGS.EFFECT);
@@ -133,18 +188,14 @@ export default class Prefs extends ExtensionPreferences {
       settingsData.X_TILES.set(DEFAULT_SETTINGS.X_TILES);
       settingsData.Y_TILES.set(DEFAULT_SETTINGS.Y_TILES);
       settingsData.ENABLE_LOGGING.set(DEFAULT_SETTINGS.ENABLE_LOGGING);
-
-      const effectIndex = EFFECT_OPTIONS.indexOf(settingsData.EFFECT.get());
-      this.effectComboBox.set_active(effectIndex >= 0 ? effectIndex : 0);
-      this.durationSlider.set_value(settingsData.DURATION.get());
-      this.easeOutSwitch.set_active(settingsData.EASE_OUT.get());
-      this.xTilesSlider.set_value(settingsData.X_TILES.get());
-      this.yTilesSlider.set_value(settingsData.Y_TILES.get());
-      this.enableLoggingSwitch.set_active(settingsData.ENABLE_LOGGING.get());
+      onReset();
     });
 
-    const header = this.findWidgetByType(window.get_content(), Adw.HeaderBar);
-    if (header) header.pack_start(button);
+    const row = Adw.ActionRow.new();
+    row.set_title('Reset to Defaults');
+    row.add_suffix(button);
+    row.set_activatable_widget?.(button);
+    group.add(row);
 
     return button;
   }
@@ -154,12 +205,12 @@ export default class Prefs extends ExtensionPreferences {
    *
    * @param {Adw.PreferencesGroup} group
    * @param {string} labelText
-   * @param {Object} settingsData
+   * @param {{ get: Function, set: Function }} settingAccessor
    * @param {number} lower
    * @param {number} upper
    * @param {number} decimalDigits
    */
-  addSlider(group, labelText, settingsData, lower, upper, decimalDigits) {
+  addSlider(group, labelText, settingAccessor, lower, upper, decimalDigits) {
     const scale = new Gtk.Scale({
       digits: decimalDigits,
       adjustment: new Gtk.Adjustment({
@@ -173,55 +224,53 @@ export default class Prefs extends ExtensionPreferences {
       halign: Gtk.Align.END,
     });
     scale.set_draw_value(true);
-    scale.set_value(settingsData.get());
-    scale.set_size_request(400, 15);
+    const currentValue = Number(settingAccessor.get());
+    scale.set_value(Number.isFinite(currentValue) ? currentValue : lower);
+    scale.set_size_request(200, -1);
 
     scale.connect('value-changed', (sw) => {
       const newval = sw.get_value();
-      if (newval !== settingsData.get()) {
-        settingsData.set(newval);
+      if (newval !== settingAccessor.get()) {
+        settingAccessor.set(newval);
       }
     });
 
     const row = Adw.ActionRow.new();
     row.set_title(labelText);
     row.add_suffix(scale);
+    row.set_activatable_widget?.(scale);
     group.add(row);
 
     return scale;
   }
 
   /**
-   * Add combo box
+   * Add Libadwaita combo row backed by Gtk.StringList (replaces deprecated Gtk.ComboBoxText).
    *
    * @param {Adw.PreferencesGroup} group
    * @param {string} labelText
-   * @param {Object} settingsData
+   * @param {{ get: Function, set: Function }} settingAccessor
    * @param {readonly string[]} values
    */
-  addComboBox(group, labelText, settingsData, values) {
-    const combo = new Gtk.ComboBoxText({
-      hexpand: true,
-      halign: Gtk.Align.END,
-      valign: Gtk.Align.CENTER,
+  addComboRow(group, labelText, settingAccessor, values) {
+    const model = Gtk.StringList.new([...values]);
+    const row = new Adw.ComboRow({
+      title: labelText,
+      model,
     });
 
-    values.forEach((val, i) => {
-      combo.append_text(val);
-      if (settingsData.get() === val) combo.set_active(i);
+    const currentIndex = values.indexOf(settingAccessor.get());
+    row.set_selected(currentIndex >= 0 ? currentIndex : 0);
+
+    row.connect('notify::selected', () => {
+      const selected = values[row.get_selected()];
+      if (selected && selected !== settingAccessor.get()) {
+        settingAccessor.set(selected);
+      }
     });
 
-    combo.connect('changed', () => {
-      const selected = combo.get_active_text();
-      if (selected) settingsData.set(selected);
-    });
-
-    const row = Adw.ActionRow.new();
-    row.set_title(labelText);
-    row.add_suffix(combo);
     group.add(row);
-
-    return combo;
+    return row;
   }
 
   /**
@@ -229,45 +278,27 @@ export default class Prefs extends ExtensionPreferences {
    *
    * @param {Adw.PreferencesGroup} group
    * @param {string} labelText
-   * @param {Object} settingsData
+   * @param {{ get: Function, set: Function }} settingAccessor
    */
-  addBooleanSwitch(group, labelText, settingsData) {
+  addBooleanSwitch(group, labelText, settingAccessor) {
     const gtkSwitch = new Gtk.Switch({ hexpand: true, halign: Gtk.Align.END });
-    gtkSwitch.set_active(settingsData.get());
+    gtkSwitch.set_active(Boolean(settingAccessor.get()));
     gtkSwitch.set_valign(Gtk.Align.CENTER);
 
-    gtkSwitch.connect('state-set', (sw) => {
-      const newval = sw.get_active();
-      if (newval !== settingsData.get()) {
-        settingsData.set(newval);
+    gtkSwitch.connect('state-set', (sw, state) => {
+      const newval = typeof state === 'boolean' ? state : sw.get_active();
+      if (newval !== settingAccessor.get()) {
+        settingAccessor.set(newval);
       }
+      return false;
     });
 
     const row = Adw.ActionRow.new();
     row.set_title(labelText);
     row.add_suffix(gtkSwitch);
+    row.set_activatable_widget?.(gtkSwitch);
     group.add(row);
 
     return gtkSwitch;
-  }
-
-  /**
-   * Find widget by type
-   *
-   * @param {object} parent
-   * @param {Function} type
-   */
-  findWidgetByType(parent, type) {
-    if (!parent || typeof parent[Symbol.iterator] !== 'function') {
-      return null;
-    }
-
-    for (const child of [...parent]) {
-      if (child instanceof type) return child;
-
-      const match = this.findWidgetByType(child, type);
-      if (match) return match;
-    }
-    return null;
   }
 }

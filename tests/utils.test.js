@@ -143,11 +143,16 @@ test('createSettingsData: reads and writes all GSettings types and handles null 
   assert.equal(data.Y_TILES.get(), 35);
   assert.equal(data.ENABLE_LOGGING.get(), true);
 
-  // Null/missing settings resilience
+  // Null/missing settings resilience and NaN/undefined guards
   const fallbackData = createSettingsData(null);
   assert.equal(fallbackData.EFFECT.get(), DEFAULT_SETTINGS.EFFECT);
   assert.equal(fallbackData.DURATION.get(), DEFAULT_SETTINGS.DURATION);
   assert.doesNotThrow(() => fallbackData.DURATION.set(500));
+
+  data.DURATION.set(NaN);
+  assert.equal(data.DURATION.get(), DEFAULT_SETTINGS.DURATION);
+  data.EFFECT.set(undefined);
+  assert.equal(data.EFFECT.get(), DEFAULT_SETTINGS.EFFECT);
 
   assert.deepEqual(EFFECT_OPTIONS, ['default', 'sine']);
   assert.equal(SETTING_RANGES.DURATION.min, 100);

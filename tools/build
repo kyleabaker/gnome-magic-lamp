@@ -1,4 +1,4 @@
 #!/bin/bash
 set -euo pipefail
 
-./tools/update && make -f tools/Makefile install
+npm ci --ignore-scripts && make -f tools/Makefile install

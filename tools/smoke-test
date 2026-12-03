@@ -13,7 +13,9 @@ jq -e '."shell-version" | (type == "array" and length > 0)' metadata.json >/dev/
 jq -e '.version | (type == "number" and . >= 1)' metadata.json >/dev/null
 
 echo "[SMOKE] Validating GSettings schema strictly..."
-glib-compile-schemas --strict --dry-run schemas/
+TMP_SCHEMA_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_SCHEMA_DIR"' EXIT
+glib-compile-schemas --strict --targetdir="$TMP_SCHEMA_DIR" schemas/
 
 if command -v gjs >/dev/null 2>&1; then
   echo "[SMOKE] Running GJS ESM & schema runtime verification ($(gjs --version))..."
@@ -23,16 +25,18 @@ if command -v gjs >/dev/null 2>&1; then
   gjs -m src/utils/shellCompat.js
   gjs -c "
     const Gio = imports.gi.Gio;
-    const src = Gio.SettingsSchemaSource.new_from_directory('schemas', null, false);
-    const schema = src.lookup('${SCHEMA_ID}', true);
-    if (!schema) throw new Error('Schema ${SCHEMA_ID} not found in schemas/gschemas.compiled');
+    const schemaDir = ARGV[0];
+    const schemaId = ARGV[1];
+    const src = Gio.SettingsSchemaSource.new_from_directory(schemaDir, null, false);
+    const schema = src.lookup(schemaId, true);
+    if (!schema) throw new Error('Schema ' + schemaId + ' not found in compiled schemas');
     const expectedKeys = ['effect', 'duration', 'ease-out', 'x-tiles', 'y-tiles', 'enable-logging'];
     for (const key of expectedKeys) {
       if (!schema.has_key(key)) {
         throw new Error('Missing GSettings key: ' + key);
       }
     }
-  "
+  " "$TMP_SCHEMA_DIR" "$SCHEMA_ID"
 else
   echo "[SMOKE] gjs not found; skipping GJS runtime check."
 fi
@@ -66,7 +70,6 @@ required = {
     'prefs.js',
     'metadata.json',
     'LICENSE',
-    'schemas/gschemas.compiled',
     'schemas/org.gnome.shell.extensions.com.github.kyleabaker.gnome-magic-lamp.gschema.xml',
     'src/abstract/common.js',
     'src/effects/minimize.js',
@@ -76,8 +79,16 @@ required = {
     'src/utils/logger.js',
     'src/utils/shellCompat.js',
 }
-forbidden_prefixes = ('assets/', 'tests/', 'node_modules/', '.git/')
-forbidden_exact = {'README.md', 'package.json', 'package-lock.json'}
+forbidden_prefixes = ('assets/', 'tests/', 'node_modules/', '.git/', '.github/', 'tools/')
+forbidden_exact = {
+    'README.md',
+    'package.json',
+    'package-lock.json',
+    'eslint.config.js',
+    '.prettierrc',
+    '.gitignore',
+    'schemas/gschemas.compiled',
+}
 
 with zipfile.ZipFile(zip_path) as zf:
     names = set(zf.namelist())

@@ -29,8 +29,10 @@ jobs:
       - name: Install NPM Dependencies
         run: npm ci
 
-      - name: Check Code Formatting (Lint)
-        run: npx prettier --check '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'
+      - name: Check Code Formatting and ESLint
+        run: |
+          npx prettier --check '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'
+          npm run lint
 
       - name: Run Unit and Fuzz Tests
         run: npm test

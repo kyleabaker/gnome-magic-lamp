@@ -31,6 +31,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { AbstractCommonMagicLampEffect } from '../abstract/common.js';
 import { easeOutCubic } from '../utils/common.js';
+import { completeWindowManagerMinimize } from '../utils/shellCompat.js';
 
 /**
  * MagicLampMinimizeEffect
@@ -61,11 +62,7 @@ export class MagicLampMinimizeEffect extends AbstractCommonMagicLampEffect {
    * @param {Clutter.Actor} actor - The affected actor.
    */
   destroy_actor(actor) {
-    if (Main.wm?._shellwm?.original_completed_minimize) {
-      Main.wm._shellwm.original_completed_minimize(actor);
-    } else if (Main.wm?._shellwm?.completed_minimize) {
-      Main.wm._shellwm.completed_minimize(actor);
-    }
+    completeWindowManagerMinimize(Main.wm, actor);
   }
 
   /**
@@ -74,14 +71,14 @@ export class MagicLampMinimizeEffect extends AbstractCommonMagicLampEffect {
    * @param {number} progress - Normalized timeline progress in [0, 1].
    */
   update_progress(progress) {
+    const p = Number.isFinite(progress)
+      ? Math.max(0, Math.min(1, progress))
+      : 0;
     const split = this.split > 0 && this.split < 1 ? this.split : 0.3;
 
-    this.k =
-      progress <= split ? easeOutCubic(progress / split, this.EASE_OUT) : 1;
+    this.k = p <= split ? easeOutCubic(p / split, this.EASE_OUT) : 1;
 
     this.j =
-      progress > split
-        ? easeOutCubic((progress - split) / (1 - split), this.EASE_OUT)
-        : 0;
+      p > split ? easeOutCubic((p - split) / (1 - split), this.EASE_OUT) : 0;
   }
 }

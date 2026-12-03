@@ -23,31 +23,48 @@ import {
 } from './helpers/gjs-env.js';
 
 import {
+  completeWindowManagerMinimize,
+  completeWindowManagerUnminimize,
   patchWindowManagerHooks,
   restoreWindowManagerHooks,
   findDashIconForWindow,
 } from '../src/utils/shellCompat.js';
 import GnomeMagicLampExtension from '../extension.js';
 
-test('shellCompat: patchWindowManagerHooks & restoreWindowManagerHooks degrade safely when private WM methods are missing', () => {
+test('shellCompat: patchWindowManagerHooks & restoreWindowManagerHooks are atomic when private WM methods are missing (HIGH-05)', () => {
   const warnings = [];
   const origWarn = console.warn;
   console.warn = (msg) => warnings.push(msg);
 
   try {
     // Missing Main.wm altogether
-    assert.doesNotThrow(() => patchWindowManagerHooks(null, true));
+    assert.equal(patchWindowManagerHooks(null, true), false);
     assert.doesNotThrow(() => restoreWindowManagerHooks(null));
 
     // Main.wm present but private methods removed/renamed in a future GNOME Shell
     const driftedWm = { _shellwm: {} };
-    patchWindowManagerHooks(driftedWm, true);
+    assert.equal(patchWindowManagerHooks(driftedWm, true), false);
 
     // Must NOT invent phantom non-restorable stubs when original methods do not exist
     assert.equal(driftedWm._shouldAnimateActor, undefined);
     assert.equal(driftedWm.original_shouldAnimateActor, undefined);
     assert.equal(driftedWm._shellwm.completed_minimize, undefined);
     assert.equal(driftedWm._shellwm.completed_unminimize, undefined);
+
+    // Partial availability: _shouldAnimateActor missing must NOT patch completed_minimize/unminimize
+    const origMin = () => {};
+    const origUnmin = () => {};
+    const partialWm = {
+      _shouldAnimateActor: undefined,
+      _shellwm: {
+        completed_minimize: origMin,
+        completed_unminimize: origUnmin,
+      },
+    };
+    assert.equal(patchWindowManagerHooks(partialWm, true), false);
+    assert.equal(partialWm._shellwm.completed_minimize, origMin);
+    assert.equal(partialWm._shellwm.completed_unminimize, origUnmin);
+    assert.equal(partialWm._shellwm.original_completed_minimize, undefined);
     assert.ok(warnings.length >= 3);
 
     assert.doesNotThrow(() => restoreWindowManagerHooks(driftedWm));
@@ -144,20 +161,85 @@ test('shellCompat: findDashIconForWindow survives dash._redisplay throws and _da
     findDashIconForWindow({ dash: {} }, windowTracker, metaWindow, false),
     null
   );
+
+  // Case 4: Negative multi-monitor coordinates (monitor positioned left/above primary)
+  const leftMonitorOverview = {
+    dash: {
+      _box: {
+        get_children: () => [
+          {
+            child: { app: { get_id: () => 'org.example.App.desktop' } },
+            get_transformed_position: () => [-1200, 1020],
+            get_width: () => 48,
+            get_height: () => 48,
+          },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(
+    findDashIconForWindow(
+      leftMonitorOverview,
+      windowTracker,
+      metaWindow,
+      false
+    ),
+    { x: -1200, y: 1020, width: 48, height: 48 }
+  );
 });
 
-test('GnomeMagicLampExtension: survives GNOME Shell private API drift during enable/minimize/disable', () => {
-  mockState.reset();
-  const origWm = MainMock.wm;
-  const origOverview = MainMock.overview;
+test('shellCompat: idempotent patching and completion helpers', () => {
+  let minCalls = 0;
+  let unminCalls = 0;
+  const wm = {
+    _shouldAnimateActor: () => true,
+    _shellwm: {
+      completed_minimize: () => {
+        minCalls++;
+      },
+      completed_unminimize: () => {
+        unminCalls++;
+      },
+    },
+  };
 
-  // Simulate future shell where _shouldAnimateActor and overview.dash are missing
+  // Unpatched fallback calls completed_* directly
+  completeWindowManagerMinimize(wm, 'a');
+  completeWindowManagerUnminimize(wm, 'b');
+  assert.equal(minCalls, 1);
+  assert.equal(unminCalls, 1);
+
+  // Calling patch twice must not stack wrappers
+  patchWindowManagerHooks(wm, false);
+  const firstWrapper = wm._shouldAnimateActor;
+  patchWindowManagerHooks(wm, false);
+  assert.equal(wm._shouldAnimateActor, firstWrapper);
+
+  completeWindowManagerMinimize(wm, 'a');
+  completeWindowManagerUnminimize(wm, 'b');
+  assert.equal(minCalls, 2);
+  assert.equal(unminCalls, 2);
+
+  restoreWindowManagerHooks(wm);
+});
+
+test('GnomeMagicLampExtension: skips patching atomically on GNOME Shell private API drift without blackholing completions (HIGH-05)', () => {
+  mockState.reset();
+  const origShouldAnimate = MainMock.wm._shouldAnimateActor;
+  const origMin = () => {};
+  const origUnmin = () => {};
+
+  // Simulate future shell where _shouldAnimateActor is missing
   MainMock.wm._shouldAnimateActor = undefined;
-  MainMock.wm._shellwm.completed_minimize = () => {};
-  MainMock.wm._shellwm.completed_unminimize = () => {};
+  MainMock.wm._shellwm.completed_minimize = origMin;
+  MainMock.wm._shellwm.completed_unminimize = origUnmin;
 
   const ext = new GnomeMagicLampExtension(createMockGioSettings());
   assert.doesNotThrow(() => ext.enable());
+
+  // Completion hooks must NOT be blackholed when _shouldAnimateActor is unavailable
+  assert.equal(MainMock.wm._shellwm.completed_minimize, origMin);
+  assert.equal(MainMock.wm._shellwm.completed_unminimize, origUnmin);
 
   const parent = new MockContainer('window_group');
   const actor = new MockActor({
@@ -174,11 +256,8 @@ test('GnomeMagicLampExtension: survives GNOME Shell private API drift during ena
   assert.doesNotThrow(() => {
     globalThis.global.window_manager.emit('minimize', actor);
   });
-  assert.ok(actor.get_effect('minimize-magic-lamp-effect'));
-
-  assert.doesNotThrow(() => ext.disable());
   assert.equal(actor.get_effect('minimize-magic-lamp-effect'), null);
 
-  MainMock.wm = origWm;
-  MainMock.overview = origOverview;
+  assert.doesNotThrow(() => ext.disable());
+  MainMock.wm._shouldAnimateActor = origShouldAnimate;
 });

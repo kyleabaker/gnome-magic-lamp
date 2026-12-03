@@ -1,7 +1,10 @@
 #!/bin/bash
+set -euo pipefail
+
+UUID=$(jq -er '.uuid' metadata.json 2>/dev/null || echo 'gnome-magic-lamp@kyleabaker.github.com')
 
 # Check if the Gnome Shell extension is enabled or not, and why.
-gnome-extensions info gnome-magic-lamp@kyleabaker.github.com
+gnome-extensions info "$UUID"
 
 # GNOME Shell logs
 journalctl /usr/bin/gnome-shell -f

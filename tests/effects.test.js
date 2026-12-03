@@ -132,11 +132,26 @@ test('AbstractCommonMagicLampEffect: multi-monitor & HiDPI icon side detection a
     getIcon: () => ({ x: 1400, y: 200, width: 48, height: 48 }),
   });
   actorOnMon1.add_effect_with_name('min', rtlEffect);
+  assert.equal(rtlEffect.iconMonitor, mon0);
   assert.equal(rtlEffect.iconPosition, St.Side.RIGHT);
+  assert.equal(rtlEffect.icon.x, 0);
+  assert.equal(rtlEffect.icon.y, 200);
+  assert.equal(rtlEffect.icon.width, 0);
+  assert.equal(rtlEffect.icon.height, 48);
   rtlEffect.destroy();
+
+  // Icon on left edge of mon1 (x=1920) must resolve to mon1 LEFT, not mon0 RIGHT
+  mockState.layoutDirection = Clutter.TextDirection.LTR;
+  const mon1EdgeEffect = new MagicLampMinimizeEffect({
+    getIcon: () => ({ x: 1920, y: 500, width: 48, height: 48 }),
+  });
+  actorOnMon1.add_effect_with_name('min', mon1EdgeEffect);
+  assert.equal(mon1EdgeEffect.iconMonitor, mon1);
+  assert.equal(mon1EdgeEffect.iconPosition, St.Side.LEFT);
+  mon1EdgeEffect.destroy();
 });
 
-test('AbstractCommonMagicLampEffect: re-parents actor to Main.uiGroup and restores original parent on destroy', () => {
+test('AbstractCommonMagicLampEffect: re-parents actor below Main.modalDialogGroup and restores original parent on destroy (CRIT-01, MED-01)', () => {
   mockState.reset();
   const windowGroup = new MockContainer('window_group');
   const actor = new MockActor({
@@ -150,16 +165,73 @@ test('AbstractCommonMagicLampEffect: re-parents actor to Main.uiGroup and restor
   windowGroup.add_child(actor);
 
   const effect = new MagicLampMinimizeEffect({
+    settingsData: createSettingsData(createMockGioSettings()),
     getIcon: () => ({ x: 960, y: 1060, width: 48, height: 48 }),
   });
 
+  // MED-01: Must not retain getIcon closure reference on effect instance
+  assert.equal(effect.getIcon, undefined);
+
   actor.add_effect_with_name('minimize', effect);
   assert.equal(actor.get_parent(), MainMock.uiGroup);
+  assert.ok(
+    MainMock.uiGroup.children.indexOf(actor) <
+      MainMock.uiGroup.children.indexOf(MainMock.modalDialogGroup),
+    'Reparented window actor must be stacked below Main.modalDialogGroup'
+  );
 
   // Trigger timeline completion
   effect.timerId.emit('completed');
   assert.equal(actor.get_parent(), windowGroup);
   assert.equal(actor.get_effect('minimize'), null);
+  // MED-01: External references released on destroy
+  assert.equal(effect.settingsData, null);
+  assert.equal(effect.monitor, null);
+  assert.equal(effect.iconMonitor, null);
+  assert.equal(effect._deformSide, null);
+});
+
+test('AbstractCommonMagicLampEffect: handles actor destroy signal and rescues orphaned actor on reparent failure (HIGH-04)', () => {
+  mockState.reset();
+  let metaUnminimizeCalls = 0;
+
+  // Case 1: Actor destroyed mid-unminimize skips reparenting and skips meta_window.unminimize
+  const parent1 = new MockContainer('window_group');
+  const actor1 = new MockActor({
+    parent: parent1,
+    metaWindow: {
+      get_monitor: () => 0,
+      minimized: true,
+      unminimize: () => {
+        metaUnminimizeCalls++;
+      },
+    },
+  });
+  parent1.add_child(actor1);
+
+  const unminEffect = new MagicLampUnminimizeEffect();
+  actor1.add_effect_with_name('unminimize', unminEffect);
+  actor1.emit('destroy');
+  assert.equal(unminEffect._isDestroying, true);
+  assert.equal(metaUnminimizeCalls, 0);
+  assert.equal(parent1.children.includes(actor1), false);
+
+  // Case 2: _originalParent.add_child throws on restore -> falls back to global.window_group
+  const throwingParent = new MockContainer('disposed_group');
+  const actor2 = new MockActor({
+    parent: throwingParent,
+    metaWindow: { get_monitor: () => 0 },
+  });
+  throwingParent.add_child(actor2);
+
+  const minEffect = new MagicLampMinimizeEffect();
+  actor2.add_effect_with_name('minimize', minEffect);
+  throwingParent.add_child = () => {
+    throw new Error('Original parent disposed');
+  };
+
+  assert.doesNotThrow(() => minEffect.destroy());
+  assert.equal(actor2.get_parent(), globalThis.global.window_group);
 });
 
 test('AbstractCommonMagicLampEffect: external detachment via vfunc_set_actor(null) does not re-enter remove_effect', () => {
@@ -214,6 +286,15 @@ test('AbstractCommonMagicLampEffect: aborts cleanly on monitors-changed or when 
   mockState.overviewVisible = true;
   effect2.timerId.emit('new-frame', 16);
   assert.equal(effect2._isDestroying, true);
+  assert.equal(actor.get_effect('minimize'), null);
+
+  // Active modal dialog during frame tick
+  mockState.overviewVisible = false;
+  const effect3 = new MagicLampMinimizeEffect();
+  actor.add_effect_with_name('minimize', effect3);
+  mockState.modalCount = 1;
+  effect3.timerId.emit('new-frame', 16);
+  assert.equal(effect3._isDestroying, true);
   assert.equal(actor.get_effect('minimize'), null);
 });
 
@@ -340,4 +421,54 @@ test('Fuzz & property-based test: vfunc_deform_vertex never produces NaN or Infi
       }
     }
   }
+});
+
+test('Effects: non-finite icon/progress/vertex inputs never produce NaN or throw', () => {
+  mockState.reset();
+  const actor = new MockActor({
+    parent: new MockContainer(),
+    metaWindow: { get_monitor: () => 0 },
+  });
+
+  const minEffect = new MagicLampMinimizeEffect({
+    getIcon: () => ({
+      x: Infinity,
+      y: -Infinity,
+      width: NaN,
+      height: -50,
+    }),
+  });
+  actor.add_effect_with_name('min', minEffect);
+
+  for (const badProgress of [NaN, Infinity, -Infinity, -1, 2]) {
+    minEffect.update_progress(badProgress);
+    assert.ok(minEffect.k >= 0 && minEffect.k <= 1);
+    assert.ok(minEffect.j >= 0 && minEffect.j <= 1);
+    const v = { tx: 0.5, ty: 0.5, x: 0, y: 0 };
+    minEffect.vfunc_deform_vertex(800, 600, v);
+    assert.ok(Number.isFinite(v.x));
+    assert.ok(Number.isFinite(v.y));
+  }
+
+  // Non-finite w/h or null vertex must be ignored safely
+  assert.doesNotThrow(() => {
+    minEffect.vfunc_deform_vertex(NaN, 600, { tx: 0.5, ty: 0.5, x: 0, y: 0 });
+    minEffect.vfunc_deform_vertex(800, Infinity, {
+      tx: 0.5,
+      ty: 0.5,
+      x: 0,
+      y: 0,
+    });
+    minEffect.vfunc_deform_vertex(800, 600, null);
+  });
+  minEffect.destroy();
+
+  const unminEffect = new MagicLampUnminimizeEffect();
+  actor.add_effect_with_name('unmin', unminEffect);
+  for (const badProgress of [NaN, Infinity, -Infinity, -0.5, 1.5]) {
+    unminEffect.update_progress(badProgress);
+    assert.ok(unminEffect.k >= 0 && unminEffect.k <= 1);
+    assert.ok(unminEffect.j >= 0 && unminEffect.j <= 1);
+  }
+  unminEffect.destroy();
 });
