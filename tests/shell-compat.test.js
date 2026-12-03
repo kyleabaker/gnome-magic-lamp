@@ -9,8 +9,6 @@
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
  */
-'use strict';
-
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -24,8 +22,10 @@ import {
 
 import {
   completeWindowManagerMinimize,
+  completeWindowManagerTransition,
   completeWindowManagerUnminimize,
   patchWindowManagerHooks,
+  resolveMonitorForWindow,
   restoreWindowManagerHooks,
   findDashIconForWindow,
 } from '../src/utils/shellCompat.js';
@@ -268,6 +268,105 @@ test('shellCompat: findDashIconForWindow survives dash._redisplay throws and _da
     ),
     { x: -1200, y: 1020, width: 48, height: 48 }
   );
+
+  // Case 5 (LOW-01): Negative PID (-1) is not treated as a valid match
+  const negPidOverview = {
+    dash: {
+      _box: {
+        get_children: () => [
+          {
+            _delegate: { app: { get_id: () => null, get_pids: () => [-1] } },
+            get_transformed_position: () => [200, 1020],
+            get_width: () => 48,
+            get_height: () => 48,
+          },
+        ],
+      },
+    },
+  };
+  assert.equal(
+    findDashIconForWindow(negPidOverview, null, { get_pid: () => -1 }, false),
+    null
+  );
+
+  // Case 6 (LOW-01): Mapped top-left (0, 0) icon is accepted when has_allocation() is true, rejected when false
+  const originAllocatedOverview = {
+    dash: {
+      _box: {
+        get_children: () => [
+          {
+            _delegate: { app: { get_id: () => 'org.example.App.desktop' } },
+            has_allocation: () => true,
+            get_transformed_position: () => [0, 0],
+            get_width: () => 48,
+            get_height: () => 48,
+          },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(
+    findDashIconForWindow(
+      originAllocatedOverview,
+      windowTracker,
+      metaWindow,
+      false
+    ),
+    { x: 0, y: 0, width: 48, height: 48 }
+  );
+
+  const originUnallocatedOverview = {
+    dash: {
+      _box: {
+        get_children: () => [
+          {
+            _delegate: { app: { get_id: () => 'org.example.App.desktop' } },
+            has_allocation: () => false,
+            get_transformed_position: () => [0, 0],
+            get_width: () => 48,
+            get_height: () => 48,
+          },
+        ],
+      },
+    },
+  };
+  assert.equal(
+    findDashIconForWindow(
+      originUnallocatedOverview,
+      windowTracker,
+      metaWindow,
+      false
+    ),
+    null
+  );
+});
+
+test('shellCompat: resolveMonitorForWindow resolves indexed, primary, first, and null fallbacks', () => {
+  const mon0 = { x: 0, y: 0, width: 1920, height: 1080 };
+  const mon1 = { x: 1920, y: 0, width: 2560, height: 1440 };
+
+  assert.equal(
+    resolveMonitorForWindow(
+      { monitors: [mon0, mon1], primaryMonitor: mon0 },
+      { get_monitor: () => 1 }
+    ),
+    mon1
+  );
+  assert.equal(
+    resolveMonitorForWindow(
+      { monitors: [mon0, mon1], primaryMonitor: mon0 },
+      { get_monitor: () => 99 }
+    ),
+    mon0
+  );
+  assert.equal(
+    resolveMonitorForWindow(
+      { monitors: [mon1], primaryMonitor: null },
+      { get_monitor: () => 5 }
+    ),
+    mon1
+  );
+  assert.equal(resolveMonitorForWindow(null, { get_monitor: () => 0 }), null);
 });
 
 test('shellCompat: idempotent patching and completion helpers', () => {
@@ -299,7 +398,8 @@ test('shellCompat: idempotent patching and completion helpers', () => {
 
   completeWindowManagerMinimize(wm, 'a');
   completeWindowManagerUnminimize(wm, 'b');
-  assert.equal(minCalls, 2);
+  completeWindowManagerTransition(wm, 'completed_minimize', 'c');
+  assert.equal(minCalls, 3);
   assert.equal(unminCalls, 2);
 
   restoreWindowManagerHooks(wm);

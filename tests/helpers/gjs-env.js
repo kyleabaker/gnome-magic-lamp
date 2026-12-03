@@ -9,8 +9,6 @@
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
  */
-'use strict';
-
 import { registerHooks } from 'node:module';
 
 export const mockState = {
@@ -304,7 +302,23 @@ globalThis.global = {
 
 globalThis.__GJS_MOCKS__ = {
   GObject: {
-    registerClass: (cls) => cls,
+    registerClass: (metaOrCls, maybeCls) => {
+      if (maybeCls) {
+        maybeCls.$gtypeName = metaOrCls?.GTypeName ?? null;
+        return maybeCls;
+      }
+      return metaOrCls;
+    },
+  },
+  Gio: {
+    SettingsBindFlags: {
+      DEFAULT: 0,
+      GET: 1,
+      SET: 2,
+      NO_SENSITIVITY: 4,
+      GET_NO_CHANGES: 8,
+      INVERT_BOOLEAN: 16,
+    },
   },
   Clutter: {
     DeformEffect: MockDeformEffect,
@@ -450,6 +464,33 @@ globalThis.__GJS_MOCKS__ = {
         return this._selected;
       }
     },
+    SwitchRow: class SwitchRow extends SignalEmitter {
+      constructor(props = {}) {
+        super();
+        this.title = props.title ?? '';
+        this._active = Boolean(props.active ?? false);
+      }
+
+      set_active(val) {
+        const next = Boolean(val);
+        if (this._active !== next) {
+          this._active = next;
+          this.emit('notify::active');
+        }
+      }
+
+      get_active() {
+        return this._active;
+      }
+
+      get active() {
+        return this._active;
+      }
+
+      set active(val) {
+        this.set_active(val);
+      }
+    },
   },
   Gtk: {
     Align: { END: 2, CENTER: 3 },
@@ -467,9 +508,34 @@ globalThis.__GJS_MOCKS__ = {
         return this.items[index] ?? null;
       }
     },
-    Adjustment: class Adjustment {
+    Adjustment: class Adjustment extends SignalEmitter {
       constructor(props = {}) {
-        Object.assign(this, props);
+        super();
+        this.lower = props.lower ?? 0;
+        this.upper = props.upper ?? 100;
+        this.step_increment = props.step_increment ?? 1;
+        this.page_increment = props.page_increment ?? 10;
+        this._value = Number(props.value ?? this.lower);
+      }
+
+      set_value(val) {
+        const next = Number(val);
+        if (this._value !== next) {
+          this._value = next;
+          this.emit('notify::value');
+        }
+      }
+
+      get_value() {
+        return this._value;
+      }
+
+      get value() {
+        return this._value;
+      }
+
+      set value(val) {
+        this.set_value(val);
       }
     },
     Button: class Button extends SignalEmitter {
@@ -487,7 +553,7 @@ globalThis.__GJS_MOCKS__ = {
       constructor(props = {}) {
         super();
         Object.assign(this, props);
-        this.value = 0;
+        this._value = 0;
         this.drawValue = false;
         this.sizeRequest = [0, 0];
       }
@@ -497,11 +563,15 @@ globalThis.__GJS_MOCKS__ = {
       }
 
       set_value(val) {
-        this.value = Number(val);
+        if (this.adjustment) {
+          this.adjustment.set_value(val);
+        } else {
+          this._value = Number(val);
+        }
       }
 
       get_value() {
-        return this.value;
+        return this.adjustment ? this.adjustment.get_value() : this._value;
       }
 
       set_size_request(w, h) {
@@ -557,6 +627,7 @@ globalThis.__GJS_MOCKS__ = {
 
 const MODULE_MAP = {
   'gi://GObject': 'export default globalThis.__GJS_MOCKS__.GObject;',
+  'gi://Gio': 'export default globalThis.__GJS_MOCKS__.Gio;',
   'gi://Clutter': 'export default globalThis.__GJS_MOCKS__.Clutter;',
   'gi://St': 'export default globalThis.__GJS_MOCKS__.St;',
   'gi://Shell': 'export default globalThis.__GJS_MOCKS__.Shell;',
@@ -584,35 +655,79 @@ registerHooks({
 
 export function createMockGioSettings(initial = {}) {
   const emitter = new SignalEmitter();
-  const store = {
+  const defaults = {
     effect: 'default',
     duration: 400,
     'ease-out': false,
     'x-tiles': 20,
     'y-tiles': 20,
     'enable-logging': false,
+  };
+  const store = {
+    ...defaults,
     ...initial,
+  };
+  const bindings = [];
+
+  const syncBindingsForKey = (key) => {
+    for (const binding of bindings) {
+      if (
+        binding.key === key &&
+        binding.target[binding.property] !== store[key]
+      ) {
+        binding.target[binding.property] = store[key];
+      }
+    }
+  };
+
+  const notifyChanged = (key) => {
+    syncBindingsForKey(key);
+    emitter.emit(`changed::${key}`, key);
+    emitter.emit('changed', key);
   };
 
   return {
     store,
+    settings_schema: {
+      list_keys: () => Object.keys(defaults),
+    },
     connect: (name, cb) => emitter.connect(name, cb),
     disconnect: (id) => emitter.disconnect(id),
     emit: (name, ...args) => emitter.emit(name, ...args),
     get signalCount() {
       return emitter._signals.size;
     },
+    bind: (key, target, property) => {
+      bindings.push({ key, target, property });
+      target[property] = store[key];
+      target.connect?.(`notify::${property}`, () => {
+        const next = target[property];
+        if (store[key] !== next) {
+          store[key] = next;
+          notifyChanged(key);
+        }
+      });
+    },
+    reset: (key) => {
+      if (Object.hasOwn(defaults, key)) {
+        store[key] = defaults[key];
+        notifyChanged(key);
+      }
+    },
     get_string: (k) => store[k],
     set_string: (k, v) => {
       store[k] = v;
+      notifyChanged(k);
     },
     get_double: (k) => store[k],
     set_double: (k, v) => {
       store[k] = v;
+      notifyChanged(k);
     },
     get_boolean: (k) => store[k],
     set_boolean: (k, v) => {
       store[k] = v;
+      notifyChanged(k);
     },
   };
 }

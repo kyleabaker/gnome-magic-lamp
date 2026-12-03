@@ -21,8 +21,6 @@
  * along with gnome-shell extension gnome-magic-lamp.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
 import { logger } from './logger.js';
 
 /**
@@ -34,6 +32,11 @@ import { logger } from './logger.js';
 
 const MINIMIZE_CALLER_RE =
   /(?:^|\n)(?:_(?:un)?minimizeWindow@|\s+at\s+(?:[^\s(]+\.)?_(?:un)?minimizeWindow(?:\s|\())/;
+
+const COMPLETION_METHODS = Object.freeze([
+  'completed_minimize',
+  'completed_unminimize',
+]);
 
 /**
  * Patches private GNOME Shell window manager animation hooks atomically to suppress
@@ -48,8 +51,9 @@ export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
   const shellwm = wm?._shellwm;
   if (
     typeof wm?._shouldAnimateActor !== 'function' ||
-    typeof shellwm?.completed_minimize !== 'function' ||
-    typeof shellwm?.completed_unminimize !== 'function'
+    !COMPLETION_METHODS.every(
+      (method) => typeof shellwm?.[method] === 'function'
+    )
   ) {
     logger.warn(
       isLoggingEnabled,
@@ -89,15 +93,13 @@ export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
     wm._shouldAnimateActor = wrappedShouldAnimateActor;
   }
 
-  if (!shellwm.original_completed_minimize) {
-    shellwm.original_completed_minimize = shellwm.completed_minimize;
+  for (const method of COMPLETION_METHODS) {
+    const origKey = `original_${method}`;
+    if (!shellwm[origKey]) {
+      shellwm[origKey] = shellwm[method];
+    }
+    shellwm[method] = () => {};
   }
-  shellwm.completed_minimize = () => {};
-
-  if (!shellwm.original_completed_unminimize) {
-    shellwm.original_completed_unminimize = shellwm.completed_unminimize;
-  }
-  shellwm.completed_unminimize = () => {};
 
   return true;
 }
@@ -126,14 +128,32 @@ export function restoreWindowManagerHooks(wm) {
   const shellwm = wm._shellwm;
   if (!shellwm) return;
 
-  if (typeof shellwm.original_completed_minimize === 'function') {
-    shellwm.completed_minimize = shellwm.original_completed_minimize;
-    shellwm.original_completed_minimize = null;
+  for (const method of COMPLETION_METHODS) {
+    const origKey = `original_${method}`;
+    if (typeof shellwm[origKey] === 'function') {
+      shellwm[method] = shellwm[origKey];
+      shellwm[origKey] = null;
+    }
   }
+}
 
-  if (typeof shellwm.original_completed_unminimize === 'function') {
-    shellwm.completed_unminimize = shellwm.original_completed_unminimize;
-    shellwm.original_completed_unminimize = null;
+/**
+ * Invokes the original (or fallback) GNOME Shell completion hook for the given
+ * window transition method (`completed_minimize` or `completed_unminimize`).
+ *
+ * @param {object} wm - `Main.wm` instance.
+ * @param {'completed_minimize' | 'completed_unminimize'} methodName - Shell.WM completion method name.
+ * @param {object} actor - Window actor completing transition.
+ */
+export function completeWindowManagerTransition(wm, methodName, actor) {
+  const shellwm = wm?._shellwm;
+  if (!shellwm) return;
+
+  const origKey = `original_${methodName}`;
+  if (typeof shellwm[origKey] === 'function') {
+    shellwm[origKey](actor);
+  } else if (typeof shellwm[methodName] === 'function') {
+    shellwm[methodName](actor);
   }
 }
 
@@ -145,14 +165,7 @@ export function restoreWindowManagerHooks(wm) {
  * @param {object} actor - Window actor being minimized.
  */
 export function completeWindowManagerMinimize(wm, actor) {
-  const shellwm = wm?._shellwm;
-  if (!shellwm) return;
-
-  if (typeof shellwm.original_completed_minimize === 'function') {
-    shellwm.original_completed_minimize(actor);
-  } else if (typeof shellwm.completed_minimize === 'function') {
-    shellwm.completed_minimize(actor);
-  }
+  completeWindowManagerTransition(wm, 'completed_minimize', actor);
 }
 
 /**
@@ -163,14 +176,26 @@ export function completeWindowManagerMinimize(wm, actor) {
  * @param {object} actor - Window actor being unminimized.
  */
 export function completeWindowManagerUnminimize(wm, actor) {
-  const shellwm = wm?._shellwm;
-  if (!shellwm) return;
+  completeWindowManagerTransition(wm, 'completed_unminimize', actor);
+}
 
-  if (typeof shellwm.original_completed_unminimize === 'function') {
-    shellwm.original_completed_unminimize(actor);
-  } else if (typeof shellwm.completed_unminimize === 'function') {
-    shellwm.completed_unminimize(actor);
-  }
+/**
+ * Resolves the monitor geometry rectangle hosting `metaWindow`, falling back
+ * to `primaryMonitor` and then `monitors[0]` when the window's monitor index
+ * is unavailable or out of bounds.
+ *
+ * @param {object} layoutManager - `Main.layoutManager` instance.
+ * @param {object} metaWindow - `Meta.Window` instance.
+ * @returns {{ x: number, y: number, width: number, height: number } | null}
+ */
+export function resolveMonitorForWindow(layoutManager, metaWindow) {
+  const monitorIndex = metaWindow?.get_monitor?.() ?? 0;
+  return (
+    layoutManager?.monitors?.[monitorIndex] ||
+    layoutManager?.primaryMonitor ||
+    layoutManager?.monitors?.[0] ||
+    null
+  );
 }
 
 /**
@@ -215,7 +240,8 @@ export function findDashIconForWindow(
 
   const windowApp = windowTracker?.get_window_app?.(metaWindow);
   const windowAppId = windowApp?.get_id?.();
-  const pid = metaWindow.get_pid?.();
+  const rawPid = metaWindow.get_pid?.();
+  const pid = Number.isInteger(rawPid) && rawPid > 0 ? rawPid : 0;
   if (!windowAppId && !pid) return null;
 
   const dashChildren = dashBox.get_children() || [];
@@ -236,11 +262,16 @@ export function findDashIconForWindow(
         const [x, y] = pos;
         const width = dashElement.get_width?.() ?? 0;
         const height = dashElement.get_height?.() ?? 0;
+        const hasValidOrigin =
+          x !== 0 ||
+          y !== 0 ||
+          (typeof dashElement.has_allocation === 'function' &&
+            Boolean(dashElement.has_allocation()));
 
         if (
           Number.isFinite(x) &&
           Number.isFinite(y) &&
-          (x !== 0 || y !== 0) &&
+          hasValidOrigin &&
           width > 0 &&
           height > 0
         ) {

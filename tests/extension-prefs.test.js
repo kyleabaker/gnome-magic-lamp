@@ -9,8 +9,6 @@
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
  */
-'use strict';
-
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -201,46 +199,14 @@ test('GnomeMagicLampExtension: overview fast-path & effect attachment error invo
   ext.disable();
 });
 
-test('GnomeMagicLampExtension: rejects unallocated (0, 0) dash icons and falls back cleanly (CRIT-01)', () => {
+test('GnomeMagicLampExtension: prioritizes meta_window.get_icon_geometry() over Overview Dash and falls back cleanly (LOW-01)', () => {
   mockState.reset();
   const gioSettings = createMockGioSettings();
   const ext = new GnomeMagicLampExtension(gioSettings);
   ext.enable();
 
-  // Case 1: Unallocated dash element at [0, 0] with 0x0 size must NOT fabricate { x: 0, y: 0, width: 48, height: 48 }
+  // Case 1: Native meta_window.get_icon_geometry() takes precedence over hidden Overview Dash
   mockState.windowTrackerApp = { get_id: () => 'org.gnome.Terminal.desktop' };
-  mockState.dashBox = {
-    get_children: () => [
-      {
-        _delegate: {
-          app: { get_id: () => 'org.gnome.Terminal.desktop' },
-        },
-        get_transformed_position: () => [0, 0],
-        get_width: () => 0,
-        get_height: () => 0,
-      },
-    ],
-  };
-
-  const wmIcon = { x: 420, y: 1032, width: 48, height: 48 };
-  const actor = new MockActor({
-    metaWindow: {
-      get_title: () => 'Terminal',
-      get_pid: () => 1234,
-      get_monitor: () => 0,
-      get_icon_geometry: () => [true, wmIcon],
-    },
-  });
-
-  const resolved1 = ext._getIcon(actor);
-  assert.deepEqual(resolved1, { x: 420, y: 1032, width: 48, height: 48 });
-  assert.notEqual(
-    resolved1,
-    wmIcon,
-    'Should return a plain cloned object, not raw GI struct reference'
-  );
-
-  // Case 2: Allocated dash element with real position & dimensions
   mockState.dashBox = {
     get_children: () => [
       {
@@ -253,14 +219,62 @@ test('GnomeMagicLampExtension: rejects unallocated (0, 0) dash icons and falls b
       },
     ],
   };
-  const resolved2 = ext._getIcon(actor);
+
+  const wmIcon = { x: 420, y: 1032, width: 48, height: 48 };
+  const actorWithWmIcon = new MockActor({
+    metaWindow: {
+      get_wm_class: () => 'Terminal',
+      get_pid: () => 1234,
+      get_monitor: () => 0,
+      get_icon_geometry: () => [true, wmIcon],
+    },
+  });
+
+  const resolved1 = ext._getIcon(actorWithWmIcon);
+  assert.deepEqual(resolved1, { x: 420, y: 1032, width: 48, height: 48 });
+  assert.notEqual(
+    resolved1,
+    wmIcon,
+    'Should return a plain cloned object, not raw GI struct reference'
+  );
+
+  // Case 2: When get_icon_geometry() is unavailable, falls back to allocated Overview Dash icon
+  const actorWithoutWmIcon = new MockActor({
+    metaWindow: {
+      get_wm_class: () => 'Terminal',
+      get_pid: () => 1234,
+      get_monitor: () => 0,
+      get_icon_geometry: () => [false, null],
+    },
+  });
+  const resolved2 = ext._getIcon(actorWithoutWmIcon);
   assert.deepEqual(resolved2, { x: 640, y: 1020, width: 52, height: 52 });
+
+  // Case 2b: Unallocated dash element at [0, 0] with 0x0 size is rejected -> falls back to monitor bottom-center
+  mockState.dashBox = {
+    get_children: () => [
+      {
+        _delegate: {
+          app: { get_id: () => 'org.gnome.Terminal.desktop' },
+        },
+        get_transformed_position: () => [0, 0],
+        get_width: () => 0,
+        get_height: () => 0,
+      },
+    ],
+  };
+  assert.deepEqual(ext._getIcon(actorWithoutWmIcon), {
+    x: 960,
+    y: 1080,
+    width: 0,
+    height: 0,
+  });
 
   // Case 3: No dash match and no icon geometry -> falls back to monitor bottom-center
   mockState.dashBox = null;
   const actorNoIcon = new MockActor({
     metaWindow: {
-      get_title: () => 'NoIconWin',
+      get_wm_class: () => 'NoIconWin',
       get_monitor: () => 0,
       get_icon_geometry: () => [false, { x: 0, y: 0, width: 0, height: 0 }],
     },
@@ -576,7 +590,8 @@ test('GnomeMagicLampExtension: _getIcon logs wm_class instead of sensitive windo
   }
 });
 
-test('Prefs: fillPreferencesWindow uses Adw.ComboRow, retains no GTK widgets on instance, and syncs/resets cleanly (MED-06)', () => {
+test('Prefs: fillPreferencesWindow uses Adw.ComboRow, Adw.SwitchRow, Gio.Settings.bind, retains no GTK widgets, and syncs/resets cleanly (MED-06)', () => {
+  const Adw = globalThis.__GJS_MOCKS__.Adw;
   const gioSettings = createMockGioSettings({
     effect: 'sine',
     duration: 750,
@@ -607,6 +622,11 @@ test('Prefs: fillPreferencesWindow uses Adw.ComboRow, retains no GTK widgets on 
   assert.deepEqual(mockWindow.defaultSize, [750, 500]);
   assert.equal(pages.length, 1);
 
+  // Must use Libadwaita ComboRow and SwitchRow widgets
+  assert.ok(controls.effectComboRow instanceof Adw.ComboRow);
+  assert.ok(controls.easeOutSwitch instanceof Adw.SwitchRow);
+  assert.ok(controls.enableLoggingSwitch instanceof Adw.SwitchRow);
+
   // Must NOT retain GTK widgets as properties on the ExtensionPreferences instance
   assert.equal(prefs.effectComboBox, undefined);
   assert.equal(prefs.durationSlider, undefined);
@@ -615,7 +635,7 @@ test('Prefs: fillPreferencesWindow uses Adw.ComboRow, retains no GTK widgets on 
   assert.equal(prefs.yTilesSlider, undefined);
   assert.equal(prefs.enableLoggingSwitch, undefined);
 
-  // Verify initial state loaded from settings
+  // Verify initial state loaded from settings via Gio.Settings.bind and ComboRow
   assert.equal(EFFECT_OPTIONS[controls.effectComboRow.get_selected()], 'sine');
   assert.equal(controls.durationSlider.get_value(), 750);
   assert.equal(controls.easeOutSwitch.get_active(), true);
@@ -633,7 +653,7 @@ test('Prefs: fillPreferencesWindow uses Adw.ComboRow, retains no GTK widgets on 
     resetButton.emit('clicked');
   });
 
-  // Verify GSettings and all widgets reset to DEFAULT_SETTINGS
+  // Verify GSettings and all widgets reset to DEFAULT_SETTINGS via schema key reset
   assert.equal(
     EFFECT_OPTIONS[controls.effectComboRow.get_selected()],
     DEFAULT_SETTINGS.EFFECT
@@ -647,23 +667,25 @@ test('Prefs: fillPreferencesWindow uses Adw.ComboRow, retains no GTK widgets on 
     DEFAULT_SETTINGS.ENABLE_LOGGING
   );
 
-  // Verify widget change handlers update GSettings
+  // Verify widget changes propagate bidirectionally via Gio.Settings.bind & notify::selected
   controls.durationSlider.set_value(550);
-  controls.durationSlider.emit('value-changed');
   assert.equal(gioSettings.get_double('duration'), 550);
 
   controls.easeOutSwitch.set_active(true);
-  controls.easeOutSwitch.emit('state-set');
   assert.equal(gioSettings.get_boolean('ease-out'), true);
 
   controls.effectComboRow.set_selected(1);
   controls.effectComboRow.emit('notify::selected');
   assert.equal(gioSettings.get_string('effect'), 'sine');
 
-  // Verify external GSettings change syncs controls and close-request disconnects listener
+  // Verify external GSettings changes sync controls automatically and close-request disconnects listener
   gioSettings.set_double('duration', 625);
-  gioSettings.emit('changed', 'duration');
   assert.equal(controls.durationSlider.get_value(), 625);
+  gioSettings.set_boolean('enable-logging', true);
+  assert.equal(controls.enableLoggingSwitch.get_active(), true);
+  gioSettings.set_string('effect', 'default');
+  assert.equal(controls.effectComboRow.get_selected(), 0);
+
   assert.equal(gioSettings.signalCount, 1);
   assert.equal(closeHandlers.length, 1);
   closeHandlers[0]();

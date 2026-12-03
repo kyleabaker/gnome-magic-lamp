@@ -21,8 +21,6 @@
  * along with gnome-shell extension gnome-magic-lamp.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
 const PREFIX = '[GnomeMagicLamp]';
 
 /**
@@ -42,28 +40,26 @@ function sanitizeLogText(value) {
 }
 
 /**
+ * Creates a conditional console logging method for the given console level.
+ *
+ * @param {'log' | 'debug' | 'info' | 'warn'} level - Console method name.
+ * @returns {(isEnabled: boolean, message: *) => void} Gated logger function.
+ */
+function createLogMethod(level) {
+  return (isEnabled, message) => {
+    if (!isEnabled) return;
+    console[level](`${PREFIX} ${sanitizeLogText(message)}`);
+  };
+}
+
+/**
  * Conditional console logger gated by the extension's `enable-logging` setting.
  */
 export const logger = {
-  log: (isEnabled, message) => {
-    if (!isEnabled) return;
-    console.log(`${PREFIX} ${sanitizeLogText(message)}`);
-  },
-
-  debug: (isEnabled, message) => {
-    if (!isEnabled) return;
-    console.debug(`${PREFIX} ${sanitizeLogText(message)}`);
-  },
-
-  info: (isEnabled, message) => {
-    if (!isEnabled) return;
-    console.info(`${PREFIX} ${sanitizeLogText(message)}`);
-  },
-
-  warn: (isEnabled, message) => {
-    if (!isEnabled) return;
-    console.warn(`${PREFIX} ${sanitizeLogText(message)}`);
-  },
+  log: createLogMethod('log'),
+  debug: createLogMethod('debug'),
+  info: createLogMethod('info'),
+  warn: createLogMethod('warn'),
 
   error: (isEnabled, message, exception = null) => {
     if (!isEnabled) return;

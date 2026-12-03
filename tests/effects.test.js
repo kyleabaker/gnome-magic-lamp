@@ -9,8 +9,6 @@
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
  */
-'use strict';
-
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -27,7 +25,11 @@ import {
   DEFAULT_SETTINGS,
   SETTING_RANGES,
 } from '../src/settings/data.js';
-import { AbstractCommonMagicLampEffect } from '../src/abstract/common.js';
+import {
+  AbstractCommonMagicLampEffect,
+  deformFarEdge,
+  deformNearEdge,
+} from '../src/abstract/common.js';
 import { MagicLampMinimizeEffect } from '../src/effects/minimize.js';
 import { MagicLampUnminimizeEffect } from '../src/effects/unminimize.js';
 
@@ -95,6 +97,130 @@ test('AbstractCommonMagicLampEffect: sanitizes and clamps adversarial GSettings 
   assert.equal(effect2.DURATION, DEFAULT_SETTINGS.DURATION);
   assert.equal(effect2.X_TILES, 16);
   assert.equal(effect2.Y_TILES, 3);
+
+  // LOW-02: Booleans and symbols must not coerce to 1 / throw in sanitizeNumber
+  const boolSettings = createSettingsData(
+    createMockGioSettings({
+      duration: true,
+      'x-tiles': true,
+      'y-tiles': Symbol('bad'),
+    })
+  );
+  const effect3 = new AbstractCommonMagicLampEffect({
+    settingsData: boolSettings,
+  });
+  assert.equal(effect3.DURATION, DEFAULT_SETTINGS.DURATION);
+  assert.equal(effect3.X_TILES, DEFAULT_SETTINGS.X_TILES);
+  assert.equal(effect3.Y_TILES, DEFAULT_SETTINGS.Y_TILES);
+});
+
+test('Effects: register explicit extension-namespaced GTypeNames (LOW-04)', () => {
+  assert.equal(
+    AbstractCommonMagicLampEffect.$gtypeName,
+    'GnomeMagicLamp_AbstractEffect'
+  );
+  assert.equal(
+    MagicLampMinimizeEffect.$gtypeName,
+    'GnomeMagicLamp_MinimizeEffect'
+  );
+  assert.equal(
+    MagicLampUnminimizeEffect.$gtypeName,
+    'GnomeMagicLamp_UnminimizeEffect'
+  );
+});
+
+test('AbstractCommonMagicLampEffect: survives non-iterable actor.get_size() return (LOW-02)', () => {
+  mockState.reset();
+  const actor = new MockActor({
+    parent: new MockContainer('window_group'),
+    metaWindow: { get_monitor: () => 0 },
+  });
+  actor.get_size = () => ({ notIterable: true });
+
+  const effect = new MagicLampMinimizeEffect();
+  assert.doesNotThrow(() => actor.add_effect_with_name('min', effect));
+  assert.equal(effect.window.width, 0);
+  assert.equal(effect.window.height, 0);
+  effect.destroy();
+});
+
+test('deformNearEdge & deformFarEdge: pure axis-agnostic math preserves identity at k=0, j=0 and finite output', () => {
+  for (const mode of ['default', 'sine']) {
+    for (const tp of [0, 0.5, 1]) {
+      for (const ts of [0, 0.5, 1]) {
+        const [np, ns] = deformNearEdge(
+          tp,
+          ts,
+          200,
+          800,
+          150,
+          600,
+          0,
+          500,
+          48,
+          0,
+          0,
+          0,
+          mode
+        );
+        assert.ok(Math.abs(np - tp * 800) < 1e-6);
+        assert.ok(Math.abs(ns - ts * 600) < 1e-6);
+
+        const [fp, fs] = deformFarEdge(
+          tp,
+          ts,
+          200,
+          800,
+          150,
+          600,
+          0,
+          500,
+          48,
+          1920,
+          0,
+          0,
+          mode
+        );
+        assert.ok(Math.abs(fp - tp * 800) < 1e-6);
+        assert.ok(Math.abs(fs - ts * 600) < 1e-6);
+
+        // Mid-animation produces finite coordinates
+        const [mp, ms] = deformNearEdge(
+          tp,
+          ts,
+          200,
+          800,
+          150,
+          600,
+          0,
+          500,
+          48,
+          0,
+          1,
+          0.5,
+          mode
+        );
+        assert.ok(Number.isFinite(mp) && Number.isFinite(ms));
+
+        const [mfp, mfs] = deformFarEdge(
+          tp,
+          ts,
+          200,
+          800,
+          150,
+          600,
+          0,
+          500,
+          48,
+          1920,
+          1,
+          0.5,
+          mode
+        );
+        assert.ok(Number.isFinite(mfp) && Number.isFinite(mfs));
+      }
+    }
+  }
 });
 
 test('AbstractCommonMagicLampEffect: multi-monitor & HiDPI icon side detection and RTL fallback', () => {

@@ -21,8 +21,6 @@
  * along with gnome-shell extension gnome-magic-lamp.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
 /**
  * Applies a cubic ease-out curve to a normalized progress value `t` in [0, 1].
  * Clamps non-finite or out-of-range inputs to [0, 1] to prevent deformation overshoot or NaN propagation.

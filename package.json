@@ -1,7 +1,7 @@
 {
   "name": "GNOME Magic Lamp",
   "version": "1.0.0",
-  "description": "GNOME Magic Lamp is a window minimize and maximize animation effect for GNOME Shell which is inspired by Compiz.",
+  "description": "GNOME Magic Lamp is a window minimize and unminimize animation effect for GNOME Shell inspired by Compiz.",
   "main": "extension.js",
   "type": "module",
   "scripts": {
@@ -18,7 +18,10 @@
   },
   "keywords": [],
   "author": "",
-  "license": "GPL-3.0-only",
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "bugs": {
     "url": "https://github.com/kyleabaker/gnome-magic-lamp/issues"
   },
@@ -29,9 +32,7 @@
     "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-prettier": "^5.5.7",
+    "npm-check-updates": "^23.1.1",
     "prettier": "^3.10.1"
-  },
-  "dependencies": {
-    "npm-check-updates": "^23.1.1"
   }
 }

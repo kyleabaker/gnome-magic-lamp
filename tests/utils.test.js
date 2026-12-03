@@ -9,8 +9,6 @@
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
  */
-'use strict';
-
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

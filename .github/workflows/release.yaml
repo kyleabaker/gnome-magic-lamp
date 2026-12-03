@@ -6,62 +6,42 @@ on:
       - 'v*' # Triggers whenever you push a tag starting with 'v'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
+  verify:
+    uses: ./.github/workflows/verify-and-build.yaml
+
+  release:
+    needs: verify
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '26'
-          cache: 'npm'
-
-      - name: Install System Dependencies
+      - name: Download Verified Build Artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+          UUID: ${{ needs.verify.outputs.uuid }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y jq glib2.0-dev zip gnome-shell
-
-      - name: Install NPM Dependencies
-        run: npm ci --ignore-scripts
-
-      - name: Check Code Formatting and ESLint
-        run: |
-          npx prettier --check '**/*.{js,ts,xml,html,json,css,scss,yaml,yml,md}'
-          npm run lint
-
-      - name: Run Unit and Fuzz Tests
-        run: |
-          npm test
-          npm run test:fuzz
-
-      - name: Build Extension
-        run: make -f tools/Makefile
-
-      - name: Run GNOME Shell & Bundle Smoke Checks
-        run: ./tools/smoke-test --check-bundle
-
-      - name: Get UUID and Version
-        id: meta
-        run: |
-          UUID=$(jq -er '.uuid' metadata.json)
-          VERSION=$(jq -er '.version' metadata.json)
           [[ "$UUID" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]]
-          [[ "$VERSION" =~ ^[0-9]+$ ]]
-          printf 'uuid=%s\nversion=%s\n' "$UUID" "$VERSION" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          gh run download "$RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name gnome-magic-lamp-build \
+            --dir dist
+          test -f "dist/${UUID}.zip"
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          UUID: ${{ steps.meta.outputs.uuid }}
-          VERSION: ${{ steps.meta.outputs.version }}
+          UUID: ${{ needs.verify.outputs.uuid }}
+          VERSION: ${{ needs.verify.outputs.version }}
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" "dist/${UUID}.zip" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "Release ${TAG} (v${VERSION})" \
             --notes "Automated build for version ${VERSION}.
 

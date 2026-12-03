@@ -5,7 +5,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/kyleabaker/gnome-magic-lamp)](https://github.com/kyleabaker/gnome-magic-lamp/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-GNOME Magic Lamp is a window minimize and maximize animation effect for GNOME Shell which is inspired by Compiz.
+GNOME Magic Lamp is a window minimize and unminimize animation effect for GNOME Shell inspired by Compiz.
 
 [<img src="assets/screenshot.png" width="100%">](https://www.kyleabaker.com/goodies/linux/gnome-magic-lamp-for-gnome-shell/)
 
@@ -25,7 +25,7 @@ If you have `curl` and `jq` installed, you can install the latest release direct
 )
 ```
 
-> **Note:** After running this, log out and log back in (or on legacy Xorg, press `Alt+F2`, type `r`, and press `Enter`) for the extension to appear in your list. Then, enable it via the "Extensions" app.
+> **Note:** After running this, log out and log back in for GNOME Shell to detect the extension. Then enable it via the "Extensions" app.
 
 ### Contributions
 
@@ -36,19 +36,20 @@ Got ideas, suggestions, or found a bug?
 
 To build and install this extension from source, ensure you have the standard build utilities and GNOME development tools installed.
 
-#### 1. Install Build Tools
+#### 1. Install Build & Test Tools
 
-- **Ubuntu/Debian:** `sudo apt install build-essential libglib2.0-bin zip jq npm`
-- **Fedora:** `sudo dnf install make gcc glib2 zip jq npm`
-- **Arch:** `sudo pacman -S base-devel glib2 zip jq npm`
+- **Ubuntu/Debian:** `sudo apt install build-essential libglib2.0-bin zip jq python3 gjs npm`
+- **Fedora:** `sudo dnf install make gcc glib2 zip jq python3 gjs npm`
+- **Arch:** `sudo pacman -S base-devel glib2 zip jq python gjs npm`
+- **Node.js:** Requires **Node.js >= 22.15.0** (uses `node:module` `registerHooks` for the GJS test harness).
 
 #### 2. Compilation & Installation
 
 Run these commands from the project root directory:
 
-- **Run lint, automated tests, and smoke checks:** Verifies formatting, linting, unit/fuzz tests, GJS runtime compatibility, and bundle integrity.
+- **Run lint, automated unit/fuzz tests, and smoke checks:** Verifies formatting, linting, unit tests, GJS property/fuzz tests, GJS runtime compatibility, and bundle integrity.
   ```bash
-  npm run lint && npm test && npm run test:smoke
+  npm run lint && npm test && npm run test:fuzz && npm run test:smoke
   ```
 - **Smoke-test on a new GNOME Shell release (optional):** Launch a nested GNOME Shell session with `dbus-run-session -- gnome-shell --devkit` (GNOME 49+) and verify minimize/unminimize animations with `journalctl /usr/bin/gnome-shell -f`.
 - **Build the package:** Creates a lean, EGO-ready `.zip` file in the `dist/` folder.
@@ -62,10 +63,9 @@ Run these commands from the project root directory:
 
 #### 3. Activate the Extension
 
-GNOME requires a session refresh to detect new local extensions:
+GNOME Shell (49–51, Wayland) requires a session refresh to detect new local extensions:
 
-- **Wayland (GNOME 49+ default):** Log out and log back in.
-- **Legacy Xorg:** Press `Alt` + `F2`, type `r`, and press `Enter`.
+- **Reload session:** Log out and log back in.
 - **Enable:** Use the **Extensions** app or run:
   ```bash
   gnome-extensions enable gnome-magic-lamp@kyleabaker.github.com
@@ -106,12 +106,19 @@ git push origin main --tags
 
 4. **Verify:** After about 60 seconds, check your **Releases** tab on GitHub to see the new version and its compiled extension package.
 
+## Private GNOME Shell APIs & Compatibility
+
+Because GNOME Shell does not expose a public extension API for suppressing or replacing stock window minimize/unminimize animations, this extension isolates all private Shell API interactions in [`src/utils/shellCompat.js`](src/utils/shellCompat.js):
+
+- **`Main.wm._shouldAnimateActor`**: Temporarily wrapped to suppress stock minimize/unminimize animations when invoked from `_minimizeWindow` / `_unminimizeWindow`, while passing all other animation types through untouched.
+- **`Main.wm._shellwm.completed_minimize` & `Main.wm._shellwm.completed_unminimize`**: Replaced with no-ops while enabled and invoked directly once each Magic Lamp `Clutter.DeformEffect` finishes (or falls back) so Mutter's transition reference counts remain balanced.
+- **`Main.overview.dash._box` / `_dashContainer` & `_redisplay`**: Probed defensively as a secondary icon-geometry fallback when `meta_window.get_icon_geometry()` is unavailable; `_redisplay()` is only triggered when the dash container currently has zero children.
+
+Patching is **atomic** — if any required private `Main.wm` or `_shellwm` method is renamed or removed in a future GNOME Shell beta, `patchWindowManagerHooks()` logs a warning and leaves GNOME Shell's stock animations untouched. When testing a new GNOME Shell beta, verify these four symbols in a nested session (`dbus-run-session -- gnome-shell --devkit`).
+
 ## Troubleshooting
 
-In case of update error please restart GNOME Shell via:
-
-- **Wayland (GNOME 49+ default):** Log out and log back in.
-- **Legacy Xorg:** Press `Alt` + `F2`, type `r`, and press `Enter`.
+In case of an update error, log out and log back in to reload GNOME Shell.
 
 ## License
 
