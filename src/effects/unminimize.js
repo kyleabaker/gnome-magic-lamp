@@ -31,6 +31,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { AbstractCommonMagicLampEffect } from '../abstract/common.js';
 import { easeOutCubic } from '../utils/common.js';
+import { completeWindowManagerUnminimize } from '../utils/shellCompat.js';
 
 /**
  * MagicLampUnminimizeEffect
@@ -52,6 +53,7 @@ export class MagicLampUnminimizeEffect extends AbstractCommonMagicLampEffect {
     this.k = 1;
     this.j = 1;
     this.isMinimizeEffect = false;
+    this._skipMetaUnminimize = false;
   }
 
   /**
@@ -61,15 +63,15 @@ export class MagicLampUnminimizeEffect extends AbstractCommonMagicLampEffect {
    * @param {Clutter.Actor} actor - The affected actor.
    */
   destroy_actor(actor) {
-    if (actor?.meta_window && Boolean(actor.meta_window.minimized)) {
+    if (
+      !this._skipMetaUnminimize &&
+      actor?.meta_window &&
+      Boolean(actor.meta_window.minimized)
+    ) {
       actor.meta_window.unminimize();
     }
 
-    if (Main.wm?._shellwm?.original_completed_unminimize) {
-      Main.wm._shellwm.original_completed_unminimize(actor);
-    } else if (Main.wm?._shellwm?.completed_unminimize) {
-      Main.wm._shellwm.completed_unminimize(actor);
-    }
+    completeWindowManagerUnminimize(Main.wm, actor);
   }
 
   /**
@@ -78,22 +80,19 @@ export class MagicLampUnminimizeEffect extends AbstractCommonMagicLampEffect {
    * @param {number} progress - Normalized timeline progress in [0, 1].
    */
   update_progress(progress) {
+    const p = Number.isFinite(progress)
+      ? Math.max(0, Math.min(1, progress))
+      : 0;
     const split = this.split > 0 && this.split < 1 ? this.split : 0.3;
     const splitPoint = 1 - split;
 
     this.k =
       1 -
-      (progress > splitPoint
-        ? easeOutCubic(
-            (progress - splitPoint) / (1 - splitPoint),
-            this.EASE_OUT
-          )
+      (p > splitPoint
+        ? easeOutCubic((p - splitPoint) / (1 - splitPoint), this.EASE_OUT)
         : 0);
 
     this.j =
-      1 -
-      (progress <= splitPoint
-        ? easeOutCubic(progress / splitPoint, this.EASE_OUT)
-        : 1);
+      1 - (p <= splitPoint ? easeOutCubic(p / splitPoint, this.EASE_OUT) : 1);
   }
 }

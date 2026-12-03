@@ -17,6 +17,16 @@ export const mockState = {
   monitors: [{ x: 0, y: 0, width: 1920, height: 1080 }],
   primaryMonitor: { x: 0, y: 0, width: 1920, height: 1080 },
   overviewVisible: false,
+  _modalCount: 0,
+  get modalCount() {
+    return this._modalCount;
+  },
+  set modalCount(val) {
+    this._modalCount = val;
+    globalThis.__GJS_MOCKS__?._setModalCount?.(val);
+  },
+  animationsEnabled: true,
+  activeWorkspace: null,
   dashBox: null,
   dashRedisplay: null,
   windowTrackerApp: null,
@@ -27,12 +37,18 @@ export const mockState = {
     this.monitors = [{ x: 0, y: 0, width: 1920, height: 1080 }];
     this.primaryMonitor = this.monitors[0];
     this.overviewVisible = false;
+    this.modalCount = 0;
+    this.animationsEnabled = true;
+    this.activeWorkspace = null;
     this.dashBox = null;
     this.dashRedisplay = null;
     this.windowTrackerApp = null;
     this.windowActors = [];
     this.layoutDirection = 1;
     this.monitorScale = 1;
+    MainMock.uiGroup.children = [];
+    MainMock.uiGroup.add_child(MainMock.modalDialogGroup);
+    globalThis.global.window_group.children = [];
   },
 };
 
@@ -190,10 +206,29 @@ export class MockContainer {
     this.name = name;
     this.children = [];
     this.redrawCount = 0;
+    this._parent = null;
+  }
+
+  get_parent() {
+    return this._parent;
   }
 
   add_child(actor) {
     if (!this.children.includes(actor)) {
+      this.children.push(actor);
+    }
+    actor._parent = this;
+  }
+
+  insert_child_below(actor, sibling) {
+    const existingIdx = this.children.indexOf(actor);
+    if (existingIdx >= 0) {
+      this.children.splice(existingIdx, 1);
+    }
+    const siblingIdx = this.children.indexOf(sibling);
+    if (siblingIdx >= 0) {
+      this.children.splice(siblingIdx, 0, actor);
+    } else {
       this.children.push(actor);
     }
     actor._parent = this;
@@ -214,8 +249,16 @@ export class MockContainer {
   }
 }
 
+const uiGroup = new MockContainer('uiGroup');
+const modalDialogGroup = new MockContainer('modalDialogGroup');
+uiGroup.add_child(modalDialogGroup);
+
 export const MainMock = {
-  uiGroup: new MockContainer('uiGroup'),
+  uiGroup,
+  modalDialogGroup,
+  get modalCount() {
+    return mockState.modalCount;
+  },
   layoutManager: new (class extends SignalEmitter {
     get monitors() {
       return mockState.monitors;
@@ -248,6 +291,10 @@ export const MainMock = {
 
 globalThis.global = {
   window_manager: new SignalEmitter(),
+  window_group: new MockContainer('window_group'),
+  workspace_manager: {
+    get_active_workspace: () => mockState.activeWorkspace,
+  },
   get_window_actors: () => mockState.windowActors,
   display: {
     get_monitor_scale: () => mockState.monitorScale,
@@ -274,6 +321,13 @@ globalThis.__GJS_MOCKS__ = {
       RIGHT: 1,
       BOTTOM: 2,
       LEFT: 3,
+    },
+    Settings: {
+      get: () => ({
+        get enable_animations() {
+          return mockState.animationsEnabled;
+        },
+      }),
     },
   },
   Shell: {
@@ -371,10 +425,48 @@ globalThis.__GJS_MOCKS__ = {
         this.suffixes.push(widget);
       }
     },
+    ComboRow: class ComboRow extends SignalEmitter {
+      constructor(props = {}) {
+        super();
+        this.title = props.title ?? '';
+        this.model = props.model ?? null;
+        this._selected = 0;
+      }
+
+      set_selected(index) {
+        if (typeof index !== 'number' || !Number.isInteger(index)) {
+          throw new TypeError(
+            `Adw.ComboRow.set_selected expected integer index, got ${typeof index}`
+          );
+        }
+        this._selected = index;
+      }
+
+      get_selected() {
+        return this._selected;
+      }
+
+      get selected() {
+        return this._selected;
+      }
+    },
   },
   Gtk: {
     Align: { END: 2, CENTER: 3 },
     PositionType: { RIGHT: 1 },
+    StringList: class StringList {
+      static new(items = []) {
+        return new StringList(items);
+      }
+
+      constructor(items = []) {
+        this.items = [...items];
+      }
+
+      get_string(index) {
+        return this.items[index] ?? null;
+      }
+    },
     Adjustment: class Adjustment {
       constructor(props = {}) {
         Object.assign(this, props);
@@ -471,7 +563,7 @@ const MODULE_MAP = {
   'gi://Adw': 'export default globalThis.__GJS_MOCKS__.Adw;',
   'gi://Gtk': 'export default globalThis.__GJS_MOCKS__.Gtk;',
   'resource:///org/gnome/shell/ui/main.js':
-    'export const uiGroup = globalThis.__GJS_MOCKS__.Main.uiGroup; export const layoutManager = globalThis.__GJS_MOCKS__.Main.layoutManager; export const overview = globalThis.__GJS_MOCKS__.Main.overview; export const wm = globalThis.__GJS_MOCKS__.Main.wm;',
+    'export const uiGroup = globalThis.__GJS_MOCKS__.Main.uiGroup; export const modalDialogGroup = globalThis.__GJS_MOCKS__.Main.modalDialogGroup; export const layoutManager = globalThis.__GJS_MOCKS__.Main.layoutManager; export const overview = globalThis.__GJS_MOCKS__.Main.overview; export const wm = globalThis.__GJS_MOCKS__.Main.wm; export let modalCount = 0; globalThis.__GJS_MOCKS__._setModalCount = (v) => { modalCount = v; };',
   'resource:///org/gnome/shell/extensions/extension.js':
     'export const Extension = globalThis.__GJS_MOCKS__.Extension;',
   'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js':
@@ -491,6 +583,7 @@ registerHooks({
 });
 
 export function createMockGioSettings(initial = {}) {
+  const emitter = new SignalEmitter();
   const store = {
     effect: 'default',
     duration: 400,
@@ -503,6 +596,12 @@ export function createMockGioSettings(initial = {}) {
 
   return {
     store,
+    connect: (name, cb) => emitter.connect(name, cb),
+    disconnect: (id) => emitter.disconnect(id),
+    emit: (name, ...args) => emitter.emit(name, ...args),
+    get signalCount() {
+      return emitter._signals.size;
+    },
     get_string: (k) => store[k],
     set_string: (k, v) => {
       store[k] = v;

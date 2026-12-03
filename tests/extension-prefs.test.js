@@ -22,11 +22,9 @@ import {
   createMockGioSettings,
 } from './helpers/gjs-env.js';
 
-import { DEFAULT_SETTINGS } from '../src/settings/data.js';
+import { DEFAULT_SETTINGS, EFFECT_OPTIONS } from '../src/settings/data.js';
 import GnomeMagicLampExtension from '../extension.js';
 import Prefs from '../prefs.js';
-
-const Adw = globalThis.__GJS_MOCKS__.Adw;
 
 test('GnomeMagicLampExtension: enable/disable lifecycle and active effect completion before WM restore (CRIT-02)', () => {
   mockState.reset();
@@ -117,6 +115,92 @@ test('GnomeMagicLampExtension: rapid minimize -> unminimize preserves actor visi
   ext.disable();
 });
 
+test('GnomeMagicLampExtension: rapid unminimize -> minimize does not re-trigger meta_window.unminimize (CRIT-01)', () => {
+  mockState.reset();
+  let metaUnminimizeCalls = 0;
+  let completedUnminimizeCalls = 0;
+
+  MainMock.wm._shellwm.completed_minimize = () => {};
+  MainMock.wm._shellwm.completed_unminimize = () => {
+    completedUnminimizeCalls++;
+  };
+
+  const ext = new GnomeMagicLampExtension(createMockGioSettings());
+  ext.enable();
+
+  const windowGroup = new MockContainer('window_group');
+  const actor = new MockActor({
+    parent: windowGroup,
+    metaWindow: {
+      get_title: () => 'Flip Flop Window',
+      get_monitor: () => 0,
+      get_icon_geometry: () => [false, null],
+      minimized: true,
+      unminimize: () => {
+        metaUnminimizeCalls++;
+      },
+    },
+  });
+  windowGroup.add_child(actor);
+  mockState.windowActors = [actor];
+
+  globalThis.global.window_manager.emit('unminimize', actor);
+  assert.ok(actor.get_effect('unminimize-magic-lamp-effect'));
+
+  // Re-minimize while unminimize animation is in-flight
+  globalThis.global.window_manager.emit('minimize', actor);
+  assert.equal(actor.get_effect('unminimize-magic-lamp-effect'), null);
+  assert.ok(actor.get_effect('minimize-magic-lamp-effect'));
+  assert.equal(metaUnminimizeCalls, 0);
+  assert.equal(completedUnminimizeCalls, 1);
+
+  ext.disable();
+});
+
+test('GnomeMagicLampExtension: overview fast-path & effect attachment error invoke WM completion fallback', () => {
+  mockState.reset();
+  let completedMinimizeCalls = 0;
+  let completedUnminimizeCalls = 0;
+
+  MainMock.wm._shellwm.completed_minimize = () => {
+    completedMinimizeCalls++;
+  };
+  MainMock.wm._shellwm.completed_unminimize = () => {
+    completedUnminimizeCalls++;
+  };
+
+  const ext = new GnomeMagicLampExtension(createMockGioSettings());
+  ext.enable();
+
+  const actor = new MockActor({
+    parent: new MockContainer('window_group'),
+    metaWindow: {
+      get_title: () => 'Overview Window',
+      get_monitor: () => 0,
+      get_icon_geometry: () => [false, null],
+    },
+  });
+
+  // Overview visible fast-path
+  mockState.overviewVisible = true;
+  globalThis.global.window_manager.emit('minimize', actor);
+  globalThis.global.window_manager.emit('unminimize', actor);
+  assert.equal(completedMinimizeCalls, 1);
+  assert.equal(completedUnminimizeCalls, 1);
+
+  // Attachment error fallback
+  mockState.overviewVisible = false;
+  actor.add_effect_with_name = () => {
+    throw new Error('Simulated Clutter failure');
+  };
+  assert.doesNotThrow(() => {
+    globalThis.global.window_manager.emit('minimize', actor);
+  });
+  assert.equal(completedMinimizeCalls, 2);
+
+  ext.disable();
+});
+
 test('GnomeMagicLampExtension: rejects unallocated (0, 0) dash icons and falls back cleanly (CRIT-01)', () => {
   mockState.reset();
   const gioSettings = createMockGioSettings();
@@ -190,7 +274,203 @@ test('GnomeMagicLampExtension: rejects unallocated (0, 0) dash icons and falls b
   ext.disable();
 });
 
-test('Prefs: fillPreferencesWindow and Reset button update all settings and Gtk widgets without TypeError (HIGH-01)', () => {
+test('GnomeMagicLampExtension: disable() guarantees WM restore and skips meta_window.unminimize on teardown faults (HIGH-01)', () => {
+  mockState.reset();
+  let metaUnminimizeCalls = 0;
+  let completedUnminimizeCalls = 0;
+
+  MainMock.wm._shouldAnimateActor = () => true;
+  MainMock.wm._shellwm.completed_minimize = () => {};
+  MainMock.wm._shellwm.completed_unminimize = () => {
+    completedUnminimizeCalls++;
+  };
+
+  const ext = new GnomeMagicLampExtension(createMockGioSettings());
+  ext.enable();
+
+  const windowGroup = new MockContainer('window_group');
+  const throwingActor = new MockActor({
+    parent: windowGroup,
+    metaWindow: {
+      get_title: () => 'Faulty Window',
+      get_monitor: () => 0,
+      get_icon_geometry: () => [false, null],
+      minimized: true,
+      unminimize: () => {
+        metaUnminimizeCalls++;
+        throw new Error('Window is unmanaging');
+      },
+    },
+  });
+  windowGroup.add_child(throwingActor);
+  mockState.windowActors = [throwingActor];
+
+  globalThis.global.window_manager.emit('unminimize', throwingActor);
+  const effect = throwingActor.get_effect('unminimize-magic-lamp-effect');
+  assert.ok(effect);
+
+  // Also simulate a second actor throwing inside get_effect during disable()
+  const brokenActor = {
+    get_effect() {
+      throw new Error('Disposed GObject');
+    },
+  };
+  mockState.windowActors = [brokenActor, throwingActor];
+
+  assert.doesNotThrow(() => ext.disable());
+  assert.equal(metaUnminimizeCalls, 0);
+  assert.equal(completedUnminimizeCalls, 1);
+  assert.equal(MainMock.wm.original_shouldAnimateActor, null);
+  assert.equal(MainMock.wm._shellwm.original_completed_minimize, null);
+  assert.equal(MainMock.wm._shellwm.original_completed_unminimize, null);
+  assert.equal(ext.settingsData, null);
+});
+
+test('GnomeMagicLampExtension: enforces modal, accessibility enable-animations, and active workspace boundaries (CRIT-01)', () => {
+  mockState.reset();
+  let completedMinimizeCalls = 0;
+  let completedUnminimizeCalls = 0;
+
+  MainMock.wm._shouldAnimateActor = () => true;
+  MainMock.wm._shellwm.completed_minimize = () => {
+    completedMinimizeCalls++;
+  };
+  MainMock.wm._shellwm.completed_unminimize = () => {
+    completedUnminimizeCalls++;
+  };
+
+  const ext = new GnomeMagicLampExtension(createMockGioSettings());
+  ext.enable();
+
+  const activeWs = { id: 'ws-1' };
+  mockState.activeWorkspace = activeWs;
+
+  const makeActor = (onActiveWorkspace = true) => {
+    const parent = new MockContainer('window_group');
+    const actor = new MockActor({
+      parent,
+      metaWindow: {
+        get_title: () => 'Boundary Window',
+        get_monitor: () => 0,
+        get_icon_geometry: () => [false, null],
+        is_on_all_workspaces: () => false,
+        located_on_workspace: (ws) => onActiveWorkspace && ws === activeWs,
+      },
+    });
+    parent.add_child(actor);
+    return actor;
+  };
+
+  // 1. Active modal dialog blocks animation
+  mockState.modalCount = 1;
+  const modalActor = makeActor(true);
+  globalThis.global.window_manager.emit('minimize', modalActor);
+  assert.equal(modalActor.get_effect('minimize-magic-lamp-effect'), null);
+  assert.equal(completedMinimizeCalls, 1);
+  mockState.modalCount = 0;
+
+  // 2. Accessibility enable-animations=false blocks animation
+  mockState.animationsEnabled = false;
+  const a11yActor = makeActor(true);
+  globalThis.global.window_manager.emit('unminimize', a11yActor);
+  assert.equal(a11yActor.get_effect('unminimize-magic-lamp-effect'), null);
+  assert.equal(completedUnminimizeCalls, 1);
+  mockState.animationsEnabled = true;
+
+  // 3. Inactive workspace window skips animation and is not shown onto active screen
+  const inactiveActor = makeActor(false);
+  inactiveActor.hide();
+  globalThis.global.window_manager.emit('unminimize', inactiveActor);
+  assert.equal(inactiveActor.get_effect('unminimize-magic-lamp-effect'), null);
+  assert.equal(inactiveActor.visible, false);
+  assert.equal(completedUnminimizeCalls, 2);
+
+  ext.disable();
+});
+
+test('GnomeMagicLampExtension: prevents double WM completion on mid-attach vfunc_set_actor failure (HIGH-03)', () => {
+  mockState.reset();
+  let completedMinimizeCalls = 0;
+
+  MainMock.wm._shouldAnimateActor = () => true;
+  MainMock.wm._shellwm.completed_minimize = () => {
+    completedMinimizeCalls++;
+  };
+  MainMock.wm._shellwm.completed_unminimize = () => {};
+
+  const ext = new GnomeMagicLampExtension(createMockGioSettings());
+  ext.enable();
+
+  const parent = new MockContainer('window_group');
+  const actor = new MockActor({
+    parent,
+    metaWindow: {
+      get_title: () => 'Mid-Attach Fail Window',
+      get_monitor: () => 0,
+      get_icon_geometry: () => [false, null],
+    },
+  });
+  parent.add_child(actor);
+
+  // Throw inside vfunc_set_actor AFTER super.vfunc_set_actor(actor) binds actor
+  const origAddEffect = actor.add_effect_with_name.bind(actor);
+  actor.add_effect_with_name = (name, effect) => {
+    effect.set_n_tiles = () => {
+      throw new Error('Simulated set_n_tiles failure');
+    };
+    origAddEffect(name, effect);
+  };
+
+  assert.doesNotThrow(() => {
+    globalThis.global.window_manager.emit('minimize', actor);
+  });
+  assert.equal(completedMinimizeCalls, 1);
+
+  ext.disable();
+});
+
+test('GnomeMagicLampExtension: kill-window-effects removes active effect without calling meta_window.unminimize (HIGH-04)', () => {
+  mockState.reset();
+  let metaUnminimizeCalls = 0;
+  let completedUnminimizeCalls = 0;
+
+  MainMock.wm._shouldAnimateActor = () => true;
+  MainMock.wm._shellwm.completed_minimize = () => {};
+  MainMock.wm._shellwm.completed_unminimize = () => {
+    completedUnminimizeCalls++;
+  };
+
+  const ext = new GnomeMagicLampExtension(createMockGioSettings());
+  ext.enable();
+
+  const parent = new MockContainer('window_group');
+  const actor = new MockActor({
+    parent,
+    metaWindow: {
+      get_title: () => 'Killed Effect Window',
+      get_monitor: () => 0,
+      get_icon_geometry: () => [false, null],
+      minimized: true,
+      unminimize: () => {
+        metaUnminimizeCalls++;
+      },
+    },
+  });
+  parent.add_child(actor);
+
+  globalThis.global.window_manager.emit('unminimize', actor);
+  assert.ok(actor.get_effect('unminimize-magic-lamp-effect'));
+
+  globalThis.global.window_manager.emit('kill-window-effects', actor);
+  assert.equal(actor.get_effect('unminimize-magic-lamp-effect'), null);
+  assert.equal(actor.get_parent(), parent);
+  assert.equal(metaUnminimizeCalls, 0);
+  assert.equal(completedUnminimizeCalls, 1);
+
+  ext.disable();
+});
+
+test('Prefs: fillPreferencesWindow uses Adw.ComboRow, retains no GTK widgets on instance, and syncs/resets cleanly (MED-06)', () => {
   const gioSettings = createMockGioSettings({
     effect: 'sine',
     duration: 750,
@@ -201,72 +481,97 @@ test('Prefs: fillPreferencesWindow and Reset button update all settings and Gtk 
   });
 
   const prefs = new Prefs(gioSettings);
-  const headerBar = new Adw.HeaderBar();
-  const contentTree = {
-    *[Symbol.iterator]() {
-      yield headerBar;
-    },
-  };
-
   const pages = [];
+  const closeHandlers = [];
   const mockWindow = {
     defaultSize: null,
     set_default_size(w, h) {
       this.defaultSize = [w, h];
     },
-    get_content() {
-      return contentTree;
+    connect(sig, cb) {
+      if (sig === 'close-request') closeHandlers.push(cb);
+      return closeHandlers.length;
     },
     add(page) {
       pages.push(page);
     },
   };
 
-  prefs.fillPreferencesWindow(mockWindow);
+  const controls = prefs.fillPreferencesWindow(mockWindow);
   assert.deepEqual(mockWindow.defaultSize, [750, 500]);
   assert.equal(pages.length, 1);
-  assert.equal(headerBar.packedStart.length, 1);
+
+  // Must NOT retain GTK widgets as properties on the ExtensionPreferences instance
+  assert.equal(prefs.effectComboBox, undefined);
+  assert.equal(prefs.durationSlider, undefined);
+  assert.equal(prefs.easeOutSwitch, undefined);
+  assert.equal(prefs.xTilesSlider, undefined);
+  assert.equal(prefs.yTilesSlider, undefined);
+  assert.equal(prefs.enableLoggingSwitch, undefined);
 
   // Verify initial state loaded from settings
-  assert.equal(prefs.effectComboBox.get_active_text(), 'sine');
-  assert.equal(prefs.durationSlider.get_value(), 750);
-  assert.equal(prefs.easeOutSwitch.get_active(), true);
-  assert.equal(prefs.xTilesSlider.get_value(), 35);
-  assert.equal(prefs.yTilesSlider.get_value(), 40);
-  assert.equal(prefs.enableLoggingSwitch.get_active(), true);
+  assert.equal(EFFECT_OPTIONS[controls.effectComboRow.get_selected()], 'sine');
+  assert.equal(controls.durationSlider.get_value(), 750);
+  assert.equal(controls.easeOutSwitch.get_active(), true);
+  assert.equal(controls.xTilesSlider.get_value(), 35);
+  assert.equal(controls.yTilesSlider.get_value(), 40);
+  assert.equal(controls.enableLoggingSwitch.get_active(), true);
 
-  // Click the Reset button and ensure no TypeError is thrown on Gtk.Switch or Gtk.ComboBoxText
-  const resetButton = headerBar.packedStart[0];
+  // Locate Reset button from the standard Adw.ActionRow in group 3
+  const group3 = pages[0].groups[2];
+  const resetRow = group3.rows.find((r) => r.title === 'Reset to Defaults');
+  assert.ok(resetRow);
+  const resetButton = resetRow.suffixes[0];
+  assert.equal(resetButton.tooltip_text, 'Reset to Defaults');
   assert.doesNotThrow(() => {
     resetButton.emit('clicked');
   });
 
   // Verify GSettings and all widgets reset to DEFAULT_SETTINGS
-  assert.equal(prefs.effectComboBox.get_active_text(), DEFAULT_SETTINGS.EFFECT);
-  assert.equal(prefs.durationSlider.get_value(), DEFAULT_SETTINGS.DURATION);
-  assert.equal(prefs.easeOutSwitch.get_active(), DEFAULT_SETTINGS.EASE_OUT);
-  assert.equal(prefs.xTilesSlider.get_value(), DEFAULT_SETTINGS.X_TILES);
-  assert.equal(prefs.yTilesSlider.get_value(), DEFAULT_SETTINGS.Y_TILES);
   assert.equal(
-    prefs.enableLoggingSwitch.get_active(),
+    EFFECT_OPTIONS[controls.effectComboRow.get_selected()],
+    DEFAULT_SETTINGS.EFFECT
+  );
+  assert.equal(controls.durationSlider.get_value(), DEFAULT_SETTINGS.DURATION);
+  assert.equal(controls.easeOutSwitch.get_active(), DEFAULT_SETTINGS.EASE_OUT);
+  assert.equal(controls.xTilesSlider.get_value(), DEFAULT_SETTINGS.X_TILES);
+  assert.equal(controls.yTilesSlider.get_value(), DEFAULT_SETTINGS.Y_TILES);
+  assert.equal(
+    controls.enableLoggingSwitch.get_active(),
     DEFAULT_SETTINGS.ENABLE_LOGGING
   );
 
   // Verify widget change handlers update GSettings
-  prefs.durationSlider.set_value(550);
-  prefs.durationSlider.emit('value-changed');
+  controls.durationSlider.set_value(550);
+  controls.durationSlider.emit('value-changed');
   assert.equal(gioSettings.get_double('duration'), 550);
 
-  prefs.easeOutSwitch.set_active(true);
-  prefs.easeOutSwitch.emit('state-set');
+  controls.easeOutSwitch.set_active(true);
+  controls.easeOutSwitch.emit('state-set');
   assert.equal(gioSettings.get_boolean('ease-out'), true);
 
-  prefs.effectComboBox.set_active(1);
-  prefs.effectComboBox.emit('changed');
+  controls.effectComboRow.set_selected(1);
+  controls.effectComboRow.emit('notify::selected');
   assert.equal(gioSettings.get_string('effect'), 'sine');
 
-  // Verify findWidgetByType handles null / non-iterable parent safely
-  assert.equal(prefs.findWidgetByType(null, Adw.HeaderBar), null);
-  assert.equal(prefs.findWidgetByType(undefined, Adw.HeaderBar), null);
-  assert.equal(prefs.findWidgetByType({}, Adw.HeaderBar), null);
+  // Verify external GSettings change syncs controls and close-request disconnects listener
+  gioSettings.set_double('duration', 625);
+  gioSettings.emit('changed', 'duration');
+  assert.equal(controls.durationSlider.get_value(), 625);
+  assert.equal(gioSettings.signalCount, 1);
+  assert.equal(closeHandlers.length, 1);
+  closeHandlers[0]();
+  assert.equal(gioSettings.signalCount, 0);
+
+  // Unrecognized effect falls back to first option instead of -1
+  const badPrefs = new Prefs(createMockGioSettings({ effect: 'unknown' }));
+  const badWindow = {
+    set_default_size() {},
+    add() {},
+  };
+  const badControls = badPrefs.fillPreferencesWindow(badWindow);
+  assert.equal(
+    EFFECT_OPTIONS[badControls.effectComboRow.get_selected()],
+    'default'
+  );
 });

@@ -67,14 +67,21 @@ export function createSettingsData(settings) {
   for (const [prop, key] of stringKeys) {
     data[prop] = {
       get: () => settings?.get_string?.(key) ?? DEFAULT_SETTINGS[prop],
-      set: (v) => settings?.set_string?.(key, String(v)),
+      set: (v) =>
+        settings?.set_string?.(key, String(v ?? DEFAULT_SETTINGS[prop])),
     };
   }
 
   for (const [prop, key] of doubleKeys) {
     data[prop] = {
       get: () => settings?.get_double?.(key) ?? DEFAULT_SETTINGS[prop],
-      set: (v) => settings?.set_double?.(key, Number(v)),
+      set: (v) => {
+        const num = Number(v);
+        settings?.set_double?.(
+          key,
+          Number.isFinite(num) ? num : DEFAULT_SETTINGS[prop]
+        );
+      },
     };
   }
 

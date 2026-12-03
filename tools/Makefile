@@ -68,13 +68,13 @@ check:
 		command -v $$cmd >/dev/null 2>&1 || { $(call log_error,$$cmd is required but not installed.); exit 1; }; \
 	done
 
-# Format code
+# Format code (explicitly mutates source files)
 format: check
 	@$(call log_info,Formatting code...)
 	$(NPM) run format
 
-# Lint code
-lint: format
+# Lint code (non-mutating; includes prettier via eslint-plugin-prettier)
+lint: check
 	@$(call log_info,Running lint...)
 	$(NPM) run lint
 
@@ -101,22 +101,25 @@ clean:
 	rm -rf "$(DIST_DIR)"
 
 # Prepare dist folder
-build: test schemas clean
+build: test schemas
 	@$(call log_info,Preparing dist folder...)
+	rm -rf "$(DIST_DIR)"
 	mkdir -p "$(DIST_DIR)"
 	@for path in $(DIST_FILES); do \
 		if [ -e "$$path" ]; then \
 			cp -r "$$path" "$(DIST_DIR)/$$path"; \
 			$(call log_info,Copied $$path to $(DIST_DIR)/$$path); \
 		else \
-			$(call log_warn,$$path does not exist, skipping.); \
+			$(call log_error,Required bundle path $$path does not exist.); \
+			exit 1; \
 		fi \
 	done
+	rm -f "$(DIST_DIR)/schemas/gschemas.compiled"
 
 # Create zip package
 zip: build
 	@$(call log_info,Creating zip package...)
-	(cd "$(DIST_DIR)" && $(ZIP) -r "$(ZIPNAME)" . >/dev/null)
+	(cd "$(DIST_DIR)" && $(ZIP) -r "$(ZIPNAME)" . -x "*.zip" "schemas/gschemas.compiled" >/dev/null)
 	@$(call log_info,Packaged as: $(ZIP_PATH))
 	@$(SMOKE_TEST) --check-bundle
 

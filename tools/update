@@ -1,19 +1,14 @@
 #!/bin/bash
+set -euo pipefail
 
 # Enable verbose mode to see what's going on
 set -x
 
-# Update npm
-npm update
-npm upgrade
-npm audit fix
-
 # Update npm packages
-# npm install -g npm-check-updates
 ncu -u
 
-# Update dependencies
-npm install
+# Update dependencies without running untrusted lifecycle scripts
+npm install --ignore-scripts
 
 # Clean code
 npm run format

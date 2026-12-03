@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
+UUID=$(jq -er '.uuid' metadata.json 2>/dev/null || echo 'gnome-magic-lamp@kyleabaker.github.com')
+
 # Create extensions folder if it doesn't exist and create symlink to root folder
 mkdir -p ~/.local/share/gnome-shell/extensions
-ln -sfn "$PWD" ~/.local/share/gnome-shell/extensions/gnome-magic-lamp@kyleabaker.github.com
+ln -sfn "$PWD" ~/.local/share/gnome-shell/extensions/"$UUID"

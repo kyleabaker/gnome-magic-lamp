@@ -26,6 +26,7 @@
 'use strict';
 
 import Shell from 'gi://Shell';
+import St from 'gi://St';
 
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
@@ -37,6 +38,8 @@ import { MagicLampMinimizeEffect } from './src/effects/minimize.js';
 import { MagicLampUnminimizeEffect } from './src/effects/unminimize.js';
 import { logger } from './src/utils/logger.js';
 import {
+  completeWindowManagerMinimize,
+  completeWindowManagerUnminimize,
   findDashIconForWindow,
   patchWindowManagerHooks,
   restoreWindowManagerHooks,
@@ -55,9 +58,28 @@ export default class GnomeMagicLampExtension extends Extension {
 
   enable() {
     this.settingsData = createSettingsData(this.getSettings());
+    this._activeEffects = new Set();
 
-    this._patchWindowManager();
-    this._connectWindowSignals();
+    if (typeof global.window_manager?.connect === 'function') {
+      if (this._patchWindowManager()) {
+        try {
+          this._connectWindowSignals();
+        } catch (err) {
+          this._disconnectWindowSignals();
+          this._restoreWindowManager();
+          logger.error(
+            this.ENABLE_LOGGING,
+            '[enable] Failed to connect window manager signals',
+            err
+          );
+        }
+      }
+    } else {
+      logger.warn(
+        this.ENABLE_LOGGING,
+        '[enable] global.window_manager is unavailable; skipping hooks.'
+      );
+    }
 
     logger.log(this.ENABLE_LOGGING, 'Extension enabled.');
   }
@@ -67,16 +89,44 @@ export default class GnomeMagicLampExtension extends Extension {
 
     this._disconnectWindowSignals();
 
-    global.get_window_actors?.()?.forEach((actor) => {
-      if (actor) this._removeEffects(actor);
-    });
+    try {
+      global.get_window_actors?.()?.forEach((actor) => {
+        if (!actor) return;
+        try {
+          this._removeEffects(actor, { skipMetaUnminimize: true });
+        } catch (err) {
+          logger.error(
+            this.ENABLE_LOGGING,
+            '[disable] Actor cleanup failed',
+            err
+          );
+        }
+      });
 
-    this._restoreWindowManager();
-    this.settingsData = null;
+      if (this._activeEffects) {
+        for (const effect of [...this._activeEffects]) {
+          try {
+            effect._skipMetaUnminimize = true;
+            effect.destroy();
+          } catch (err) {
+            logger.error(
+              this.ENABLE_LOGGING,
+              '[disable] Effect destroy failed',
+              err
+            );
+          }
+        }
+      }
+    } finally {
+      this._activeEffects?.clear();
+      this._activeEffects = null;
+      this._restoreWindowManager();
+      this.settingsData = null;
+    }
   }
 
   _patchWindowManager() {
-    patchWindowManagerHooks(Main.wm, this.ENABLE_LOGGING);
+    return patchWindowManagerHooks(Main.wm, this.ENABLE_LOGGING);
   }
 
   _restoreWindowManager() {
@@ -93,46 +143,94 @@ export default class GnomeMagicLampExtension extends Extension {
     }
 
     this._minimizeId = global.window_manager.connect('minimize', (e, actor) => {
-      if (!actor) return;
-
-      this._removeEffects(actor);
-
-      if (Main.overview?.visible) {
-        Main.wm?._shellwm?.original_completed_minimize?.(actor);
-        return;
-      }
-
-      actor.add_effect_with_name(
-        MINIMIZE_EFFECT_NAME,
-        new MagicLampMinimizeEffect({
-          settingsData: this.settingsData,
-          getIcon: () => this._getIcon(actor),
-        })
-      );
+      this._handleWindowTransition(actor, {
+        effectName: MINIMIZE_EFFECT_NAME,
+        EffectClass: MagicLampMinimizeEffect,
+        completeFallback: completeWindowManagerMinimize,
+        skipMetaUnminimize: true,
+        showBeforeEffect: false,
+      });
     });
 
     this._unminimizeId = global.window_manager.connect(
       'unminimize',
       (e, actor) => {
-        if (!actor) return;
-
-        this._removeEffects(actor);
-        actor.show();
-
-        if (Main.overview?.visible) {
-          Main.wm?._shellwm?.original_completed_unminimize?.(actor);
-          return;
-        }
-
-        actor.add_effect_with_name(
-          UNMINIMIZE_EFFECT_NAME,
-          new MagicLampUnminimizeEffect({
-            settingsData: this.settingsData,
-            getIcon: () => this._getIcon(actor),
-          })
-        );
+        this._handleWindowTransition(actor, {
+          effectName: UNMINIMIZE_EFFECT_NAME,
+          EffectClass: MagicLampUnminimizeEffect,
+          completeFallback: completeWindowManagerUnminimize,
+          skipMetaUnminimize: false,
+          showBeforeEffect: true,
+        });
       }
     );
+
+    this._killEffectsId = global.window_manager.connect(
+      'kill-window-effects',
+      (_wm, actor) => {
+        this._removeEffects(actor, { skipMetaUnminimize: true });
+      }
+    );
+  }
+
+  _handleWindowTransition(
+    actor,
+    {
+      effectName,
+      EffectClass,
+      completeFallback,
+      skipMetaUnminimize,
+      showBeforeEffect,
+    }
+  ) {
+    if (!actor) return;
+
+    this._removeEffects(actor, { skipMetaUnminimize });
+
+    const activeWs = global.workspace_manager?.get_active_workspace?.();
+    const onActiveWs =
+      !activeWs ||
+      !actor.meta_window ||
+      Boolean(actor.meta_window.is_on_all_workspaces?.()) ||
+      (typeof actor.meta_window.located_on_workspace === 'function'
+        ? Boolean(actor.meta_window.located_on_workspace(activeWs))
+        : true);
+    const animationsEnabled = St.Settings?.get?.()?.enable_animations ?? true;
+
+    if (
+      Main.overview?.visible ||
+      (Main.modalCount ?? 0) > 0 ||
+      !animationsEnabled ||
+      !onActiveWs
+    ) {
+      if (showBeforeEffect && onActiveWs) actor.show?.();
+      completeFallback(Main.wm, actor);
+      return;
+    }
+
+    if (showBeforeEffect) actor.show?.();
+
+    let effect = null;
+    try {
+      effect = new EffectClass({
+        settingsData: this.settingsData,
+        getIcon: () => this._getIcon(actor),
+        onDestroy: (destroyedEffect) => {
+          this._activeEffects?.delete(destroyedEffect);
+        },
+      });
+      this._activeEffects?.add(effect);
+      actor.add_effect_with_name(effectName, effect);
+    } catch (err) {
+      if (effect) {
+        this._activeEffects?.delete(effect);
+        effect.destroy?.();
+      }
+      logger.error(this.ENABLE_LOGGING, `Failed to attach ${effectName}`, err);
+      if (!effect?._completed) {
+        completeFallback(Main.wm, actor);
+      }
+    }
   }
 
   _disconnectWindowSignals() {
@@ -144,6 +242,11 @@ export default class GnomeMagicLampExtension extends Extension {
     if (this._unminimizeId) {
       global.window_manager?.disconnect?.(this._unminimizeId);
       this._unminimizeId = null;
+    }
+
+    if (this._killEffectsId) {
+      global.window_manager?.disconnect?.(this._killEffectsId);
+      this._killEffectsId = null;
     }
   }
 
@@ -222,13 +325,16 @@ export default class GnomeMagicLampExtension extends Extension {
     );
   }
 
-  _removeEffects(actor) {
+  _removeEffects(actor, { skipMetaUnminimize = false } = {}) {
     if (!actor) return;
 
     const minimizeEffect = actor.get_effect(MINIMIZE_EFFECT_NAME);
     if (minimizeEffect) minimizeEffect.destroy();
 
     const unminimizeEffect = actor.get_effect(UNMINIMIZE_EFFECT_NAME);
-    if (unminimizeEffect) unminimizeEffect.destroy();
+    if (unminimizeEffect) {
+      if (skipMetaUnminimize) unminimizeEffect._skipMetaUnminimize = true;
+      unminimizeEffect.destroy();
+    }
   }
 }
