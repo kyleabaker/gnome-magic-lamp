@@ -134,8 +134,8 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
 
     this.DURATION = sanitizeNumber(
       this.settingsData?.DURATION?.get?.(),
-      10,
-      10000,
+      SETTING_RANGES.DURATION.min,
+      SETTING_RANGES.DURATION.max,
       DEFAULT_SETTINGS.DURATION
     );
     this.EASE_OUT = Boolean(
@@ -144,14 +144,14 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     this.X_TILES = sanitizeNumber(
       this.settingsData?.X_TILES?.get?.(),
       SETTING_RANGES.X_TILES.min,
-      100,
+      SETTING_RANGES.X_TILES.max,
       DEFAULT_SETTINGS.X_TILES,
       true
     );
     this.Y_TILES = sanitizeNumber(
       this.settingsData?.Y_TILES?.get?.(),
       SETTING_RANGES.Y_TILES.min,
-      100,
+      SETTING_RANGES.Y_TILES.max,
       DEFAULT_SETTINGS.Y_TILES,
       true
     );
@@ -490,6 +490,8 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       this._isDestroying ||
       !this._deformSide ||
       !v ||
+      !Number.isFinite(v.tx) ||
+      !Number.isFinite(v.ty) ||
       !Number.isFinite(w) ||
       !Number.isFinite(h) ||
       !Number.isFinite(this.window.width) ||
@@ -512,7 +514,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     const x = (width - this.j * width) * v.tx;
     const y =
       (v.ty * this.window.height * (x + (width - x) * (1 - this.k))) / width +
-      (v.ty * this.icon.height * (width - x)) / width;
+      (v.ty * this.icon.height * (width - x) * this.k) / width;
 
     const offsetX = this.icon.width - windowRelX * this.k;
     const offsetY =
@@ -541,7 +543,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     const y = (height - this.j * height) * v.ty;
     const x =
       (v.tx * this.window.width * (y + (height - y) * (1 - this.k))) / height +
-      (v.tx * this.icon.width * (height - y)) / height;
+      (v.tx * this.icon.width * (height - y) * this.k) / height;
 
     const offsetX =
       (this.icon.x - this.window.x) * ((height - y) / height) * this.k;

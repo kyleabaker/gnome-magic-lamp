@@ -98,17 +98,77 @@ test('shellCompat: patchWindowManagerHooks preserves `this` binding and stack-ba
   assert.equal(receivedThis, wm);
   assert.deepEqual(receivedArgs, ['actorA', ['map']]);
 
-  // Call from _minimizeWindow suppresses stock animation
+  // Call from _minimizeWindow and _unminimizeWindow suppresses stock animation
   function _minimizeWindow() {
     return wm._shouldAnimateActor('actorB', ['minimize']);
   }
+  function _unminimizeWindow() {
+    return wm._shouldAnimateActor('actorC', ['unminimize']);
+  }
+  function my_minimizeWindowHelper() {
+    return wm._shouldAnimateActor('actorD', ['map']);
+  }
   assert.equal(_minimizeWindow(), false);
+  assert.equal(_unminimizeWindow(), false);
+  // Substring caller name must NOT falsely trigger suppression (MED-02)
+  assert.equal(my_minimizeWindowHelper(), true);
 
   // Restore restores exact original functions
   restoreWindowManagerHooks(wm);
   assert.equal(wm.original_shouldAnimateActor, null);
   assert.equal(wm._shellwm.original_completed_minimize, null);
   assert.equal(wm._shellwm.original_completed_unminimize, null);
+});
+
+test('shellCompat: co-installed extension wrapper survives Magic Lamp disable/restore without clobbering or null passthrough (MED-02)', () => {
+  let origCalls = 0;
+  let otherExtCalls = 0;
+  const origShouldAnimate = function (actor, types) {
+    origCalls++;
+    return `${this.marker}:${actor}:${types[0]}`;
+  };
+  const wm = {
+    marker: 'wm',
+    _shouldAnimateActor: origShouldAnimate,
+    _shellwm: {
+      completed_minimize: () => {},
+      completed_unminimize: () => {},
+    },
+  };
+
+  // 1. Magic Lamp patches first
+  assert.equal(patchWindowManagerHooks(wm, false), true);
+  const magicLampWrapper = wm._shouldAnimateActor;
+
+  // 2. Another extension wraps on top of Magic Lamp
+  const otherExtensionWrapper = (actor, types) => {
+    otherExtCalls++;
+    return magicLampWrapper(actor, types);
+  };
+  wm._shouldAnimateActor = otherExtensionWrapper;
+
+  // 3. Magic Lamp disables: must NOT clobber otherExtensionWrapper and must turn magicLampWrapper into a passthrough
+  restoreWindowManagerHooks(wm);
+  assert.equal(wm._shouldAnimateActor, otherExtensionWrapper);
+  assert.equal(wm.original_shouldAnimateActor, null);
+
+  function _minimizeWindow() {
+    return wm._shouldAnimateActor('win1', ['minimize']);
+  }
+  assert.equal(_minimizeWindow(), 'wm:win1:minimize');
+  assert.equal(otherExtCalls, 1);
+  assert.equal(origCalls, 1);
+
+  // 4. Other extension disables and restores magicLampWrapper: still delegates via lexical closure!
+  wm._shouldAnimateActor = magicLampWrapper;
+  assert.equal(_minimizeWindow(), 'wm:win1:minimize');
+  assert.equal(origCalls, 2);
+
+  // 5. Magic Lamp re-enables on top of its retained wrapper and suppresses _minimizeWindow again
+  assert.equal(patchWindowManagerHooks(wm, false), true);
+  assert.equal(_minimizeWindow(), false);
+  restoreWindowManagerHooks(wm);
+  assert.equal(wm._shouldAnimateActor, origShouldAnimate);
 });
 
 test('shellCompat: findDashIconForWindow survives dash._redisplay throws and _dashContainer fallback', () => {
@@ -129,10 +189,12 @@ test('shellCompat: findDashIconForWindow survives dash._redisplay throws and _da
     null
   );
 
-  // Case 2: _redisplay throws and _dashContainer is used instead of _box
+  // Case 2: _redisplay is NOT called when _dashContainer already has children (HIGH-02)
+  let redisplayCallsNonEmpty = 0;
   const overviewWithFallback = {
     dash: {
       _redisplay() {
+        redisplayCallsNonEmpty++;
         throw new Error('Private dash layout error');
       },
       _dashContainer: {
@@ -155,6 +217,26 @@ test('shellCompat: findDashIconForWindow survives dash._redisplay throws and _da
     false
   );
   assert.deepEqual(icon, { x: 300, y: 1020, width: 48, height: 48 });
+  assert.equal(redisplayCallsNonEmpty, 0);
+
+  // Case 2b: _redisplay IS called when dash children are empty, and throws are survived cleanly (HIGH-02)
+  let redisplayCallsEmpty = 0;
+  const emptyDashOverview = {
+    dash: {
+      _redisplay() {
+        redisplayCallsEmpty++;
+        throw new Error('Private dash layout error');
+      },
+      _box: {
+        get_children: () => [],
+      },
+    },
+  };
+  assert.equal(
+    findDashIconForWindow(emptyDashOverview, windowTracker, metaWindow, false),
+    null
+  );
+  assert.equal(redisplayCallsEmpty, 1);
 
   // Case 3: Unrecognized dash structure without _box/_dashContainer
   assert.equal(

@@ -2,6 +2,10 @@
 set -euo pipefail
 
 UUID=$(jq -er '.uuid' metadata.json 2>/dev/null || echo 'gnome-magic-lamp@kyleabaker.github.com')
+if [[ ! "$UUID" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]]; then
+  echo "Invalid UUID in metadata.json: $UUID" >&2
+  exit 1
+fi
 
 # Check if the Gnome Shell extension is enabled or not, and why.
 gnome-extensions info "$UUID"

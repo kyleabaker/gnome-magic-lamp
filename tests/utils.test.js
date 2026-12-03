@@ -113,6 +113,21 @@ test('logger: respects isEnabled flag and formats error with/without exception',
       captured.error[1],
       '[GnomeMagicLamp] err with exception:\nBoom'
     );
+
+    // HIGH-06: Control characters (CR/LF/NUL/ESC/C1) stripped and long payloads capped
+    // eslint-disable-next-line no-control-regex
+    const controlCharRe = /[\u0000-\u001f\u007f-\u009f]/;
+    logger.log(true, 'line1\nline2\r\x1b[31mred\0\u0085tail');
+    assert.ok(!controlCharRe.test(captured.log[1]));
+    assert.ok(captured.log[1].includes('line1 line2'));
+
+    logger.error(true, 'bad\nmsg', 'exc\r\n\x1b[2Jboom');
+    const [errHeader, errDetail] = captured.error[2].split(':\n');
+    assert.ok(!controlCharRe.test(errHeader));
+    assert.ok(!controlCharRe.test(errDetail));
+
+    logger.warn(true, 'x'.repeat(500));
+    assert.equal(captured.warn[1].length, '[GnomeMagicLamp] '.length + 256);
   } finally {
     Object.assign(console, orig);
   }
@@ -151,7 +166,18 @@ test('createSettingsData: reads and writes all GSettings types and handles null 
 
   data.DURATION.set(NaN);
   assert.equal(data.DURATION.get(), DEFAULT_SETTINGS.DURATION);
+  data.DURATION.set(999999);
+  assert.equal(data.DURATION.get(), SETTING_RANGES.DURATION.max);
+  data.DURATION.set(-50);
+  assert.equal(data.DURATION.get(), SETTING_RANGES.DURATION.min);
+  data.DURATION.set(true);
+  assert.equal(data.DURATION.get(), DEFAULT_SETTINGS.DURATION);
+  data.DURATION.set('   ');
+  assert.equal(data.DURATION.get(), DEFAULT_SETTINGS.DURATION);
+
   data.EFFECT.set(undefined);
+  assert.equal(data.EFFECT.get(), DEFAULT_SETTINGS.EFFECT);
+  data.EFFECT.set('invalid\0choice');
   assert.equal(data.EFFECT.get(), DEFAULT_SETTINGS.EFFECT);
 
   assert.deepEqual(EFFECT_OPTIONS, ['default', 'sine']);

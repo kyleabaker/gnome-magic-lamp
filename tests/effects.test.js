@@ -22,7 +22,11 @@ import {
   createMockGioSettings,
 } from './helpers/gjs-env.js';
 
-import { createSettingsData, DEFAULT_SETTINGS } from '../src/settings/data.js';
+import {
+  createSettingsData,
+  DEFAULT_SETTINGS,
+  SETTING_RANGES,
+} from '../src/settings/data.js';
 import { AbstractCommonMagicLampEffect } from '../src/abstract/common.js';
 import { MagicLampMinimizeEffect } from '../src/effects/minimize.js';
 import { MagicLampUnminimizeEffect } from '../src/effects/unminimize.js';
@@ -51,8 +55,31 @@ test('AbstractCommonMagicLampEffect: sanitizes and clamps adversarial GSettings 
   assert.equal(effect.DURATION, DEFAULT_SETTINGS.DURATION);
   assert.equal(effect.EASE_OUT, true);
   assert.equal(effect.X_TILES, DEFAULT_SETTINGS.X_TILES);
-  assert.equal(effect.Y_TILES, 100);
+  assert.equal(effect.Y_TILES, SETTING_RANGES.Y_TILES.max);
   assert.equal(effect.ENABLE_LOGGING, false);
+
+  // Oversized/undersized duration and tile counts are clamped to SETTING_RANGES (HIGH-02)
+  const clampedSettings = createSettingsData(
+    createMockGioSettings({
+      duration: 99999,
+      'x-tiles': 100,
+      'y-tiles': 100,
+    })
+  );
+  const clampedEffect = new AbstractCommonMagicLampEffect({
+    settingsData: clampedSettings,
+  });
+  assert.equal(clampedEffect.DURATION, SETTING_RANGES.DURATION.max);
+  assert.equal(clampedEffect.X_TILES, SETTING_RANGES.X_TILES.max);
+  assert.equal(clampedEffect.Y_TILES, SETTING_RANGES.Y_TILES.max);
+
+  const lowDurationSettings = createSettingsData(
+    createMockGioSettings({ duration: 15 })
+  );
+  const lowDurationEffect = new AbstractCommonMagicLampEffect({
+    settingsData: lowDurationSettings,
+  });
+  assert.equal(lowDurationEffect.DURATION, SETTING_RANGES.DURATION.min);
 
   // NaN duration and fractional tile counts
   const nanSettings = createSettingsData(
@@ -450,7 +477,7 @@ test('Effects: non-finite icon/progress/vertex inputs never produce NaN or throw
     assert.ok(Number.isFinite(v.y));
   }
 
-  // Non-finite w/h or null vertex must be ignored safely
+  // Non-finite w/h, v.tx/v.ty, or null vertex must be ignored safely (MED-03)
   assert.doesNotThrow(() => {
     minEffect.vfunc_deform_vertex(NaN, 600, { tx: 0.5, ty: 0.5, x: 0, y: 0 });
     minEffect.vfunc_deform_vertex(800, Infinity, {
@@ -459,6 +486,14 @@ test('Effects: non-finite icon/progress/vertex inputs never produce NaN or throw
       x: 0,
       y: 0,
     });
+    const badTxVertex = { tx: NaN, ty: 0.5, x: 12, y: 34 };
+    minEffect.vfunc_deform_vertex(800, 600, badTxVertex);
+    assert.equal(badTxVertex.x, 12);
+    assert.equal(badTxVertex.y, 34);
+    const badTyVertex = { tx: 0.5, ty: Infinity, x: 56, y: 78 };
+    minEffect.vfunc_deform_vertex(800, 600, badTyVertex);
+    assert.equal(badTyVertex.x, 56);
+    assert.equal(badTyVertex.y, 78);
     minEffect.vfunc_deform_vertex(800, 600, null);
   });
   minEffect.destroy();
@@ -471,4 +506,67 @@ test('Effects: non-finite icon/progress/vertex inputs never produce NaN or throw
     assert.ok(unminEffect.j >= 0 && unminEffect.j <= 1);
   }
   unminEffect.destroy();
+});
+
+test('Effects: frame-0 minimize and frame-1 unminimize preserve exact vertex identity across all sides (MED-03)', () => {
+  mockState.reset();
+  const iconsBySide = [
+    { name: 'BOTTOM', x: 960, y: 1070, width: 48, height: 48 },
+    { name: 'LEFT', x: 5, y: 500, width: 48, height: 48 },
+    { name: 'RIGHT', x: 1900, y: 500, width: 48, height: 48 },
+    { name: 'TOP', x: 960, y: 10, width: 48, height: 48 },
+  ];
+
+  const winW = 800;
+  const winH = 600;
+
+  for (const effectMode of ['default', 'sine']) {
+    const settingsData = createSettingsData(
+      createMockGioSettings({ effect: effectMode, 'ease-out': true })
+    );
+
+    for (const icon of iconsBySide) {
+      for (const [label, EffectClass, identityProgress] of [
+        ['minimize@0', MagicLampMinimizeEffect, 0],
+        ['unminimize@1', MagicLampUnminimizeEffect, 1],
+      ]) {
+        const actor = new MockActor({
+          x: 200,
+          y: 150,
+          width: winW,
+          height: winH,
+          parent: new MockContainer('window_group'),
+          metaWindow: { get_monitor: () => 0 },
+        });
+        const effect = new EffectClass({
+          settingsData,
+          getIcon: () => ({
+            x: icon.x,
+            y: icon.y,
+            width: icon.width,
+            height: icon.height,
+          }),
+        });
+        actor.add_effect_with_name('test-identity', effect);
+        effect.update_progress(identityProgress);
+
+        for (const tx of [0, 0.25, 0.5, 0.75, 1]) {
+          for (const ty of [0, 0.25, 0.5, 0.75, 1]) {
+            const v = { tx, ty, x: 0, y: 0 };
+            effect.vfunc_deform_vertex(winW, winH, v);
+            assert.ok(
+              Math.abs(v.x - tx * winW) < 1e-6,
+              `${label} ${icon.name} (${effectMode}) x jump: got ${v.x}, expected ${tx * winW}`
+            );
+            assert.ok(
+              Math.abs(v.y - ty * winH) < 1e-6,
+              `${label} ${icon.name} (${effectMode}) y jump: got ${v.y}, expected ${ty * winH}`
+            );
+          }
+        }
+
+        effect.destroy();
+      }
+    }
+  }
 });

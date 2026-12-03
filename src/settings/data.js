@@ -67,20 +67,34 @@ export function createSettingsData(settings) {
   for (const [prop, key] of stringKeys) {
     data[prop] = {
       get: () => settings?.get_string?.(key) ?? DEFAULT_SETTINGS[prop],
-      set: (v) =>
-        settings?.set_string?.(key, String(v ?? DEFAULT_SETTINGS[prop])),
+      set: (v) => {
+        const safe =
+          typeof v === 'string' && EFFECT_OPTIONS.includes(v)
+            ? v
+            : DEFAULT_SETTINGS[prop];
+        settings?.set_string?.(key, safe);
+      },
     };
   }
 
   for (const [prop, key] of doubleKeys) {
+    const range = SETTING_RANGES[prop];
     data[prop] = {
       get: () => settings?.get_double?.(key) ?? DEFAULT_SETTINGS[prop],
       set: (v) => {
-        const num = Number(v);
-        settings?.set_double?.(
-          key,
-          Number.isFinite(num) ? num : DEFAULT_SETTINGS[prop]
-        );
+        const isBlank =
+          v === null ||
+          v === undefined ||
+          typeof v === 'boolean' ||
+          typeof v === 'symbol' ||
+          (typeof v === 'string' && v.trim() === '');
+        const num = isBlank ? NaN : Number(v);
+        const safe = Number.isFinite(num)
+          ? range
+            ? Math.max(range.min, Math.min(range.max, num))
+            : num
+          : DEFAULT_SETTINGS[prop];
+        settings?.set_double?.(key, safe);
       },
     };
   }
