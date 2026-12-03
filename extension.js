@@ -23,8 +23,6 @@
  * along with gnome-shell extension gnome-magic-lamp.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
@@ -42,6 +40,7 @@ import {
   completeWindowManagerUnminimize,
   findDashIconForWindow,
   patchWindowManagerHooks,
+  resolveMonitorForWindow,
   restoreWindowManagerHooks,
 } from './src/utils/shellCompat.js';
 
@@ -53,10 +52,19 @@ const MAX_CONCURRENT_EFFECTS = 6;
  * https://github.com/GNOME/gnome-shell/blob/master/js/ui/windowManager.js
  */
 export default class GnomeMagicLampExtension extends Extension {
+  /**
+   * Whether diagnostic journal logging is currently enabled in GSettings.
+   *
+   * @returns {boolean}
+   */
   get ENABLE_LOGGING() {
     return Boolean(this.settingsData?.ENABLE_LOGGING?.get?.());
   }
 
+  /**
+   * Initializes settings, atomically patches GNOME Shell window manager hooks,
+   * and connects window transition signals (`minimize`, `unminimize`, `kill-window-effects`).
+   */
   enable() {
     this.settingsData = createSettingsData(this.getSettings());
     this._activeEffects = new Set();
@@ -85,6 +93,11 @@ export default class GnomeMagicLampExtension extends Extension {
     logger.log(this.ENABLE_LOGGING, 'Extension enabled.');
   }
 
+  /**
+   * Disconnects window manager signals, safely tears down all active Magic Lamp
+   * effects without triggering `meta_window.unminimize()`, and unconditionally
+   * restores stock GNOME Shell window manager hooks inside a `finally` block.
+   */
   disable() {
     logger.log(this.ENABLE_LOGGING, 'Extension disabled.');
 
@@ -126,14 +139,25 @@ export default class GnomeMagicLampExtension extends Extension {
     }
   }
 
+  /**
+   * Atomically patches private `Main.wm` minimize/unminimize animation hooks.
+   *
+   * @returns {boolean} True when all required hooks were patched.
+   */
   _patchWindowManager() {
     return patchWindowManagerHooks(Main.wm, this.ENABLE_LOGGING);
   }
 
+  /**
+   * Restores previously patched `Main.wm` hooks.
+   */
   _restoreWindowManager() {
     restoreWindowManagerHooks(Main.wm);
   }
 
+  /**
+   * Connects `Shell.WM` minimize, unminimize, and `kill-window-effects` signals.
+   */
   _connectWindowSignals() {
     if (typeof global.window_manager?.connect !== 'function') {
       logger.warn(
@@ -174,6 +198,24 @@ export default class GnomeMagicLampExtension extends Extension {
     );
   }
 
+  /**
+   * Attaches a Magic Lamp `Clutter.DeformEffect` to `actor` for a minimize or unminimize
+   * transition, or delegates immediately to Mutter's stock completion callback when
+   * animations are suppressed (Overview visible, active modal grab, inactive workspace,
+   * accessibility `enable-animations` disabled, or concurrent effect cap reached).
+   *
+   * Invariant: `completeFallback(Main.wm, actor)` (or the effect's `destroy_actor` hook)
+   * MUST be invoked exactly once per `Shell.WM` signal emission to balance Mutter's
+   * internal `minimize_in_progress` / `unminimize_in_progress` reference count.
+   *
+   * @param {Meta.WindowActor} actor - Compositor window actor undergoing transition.
+   * @param {object} options - Transition configuration.
+   * @param {string} options.effectName - Unique Clutter effect slot name on `actor`.
+   * @param {typeof import('./src/abstract/common.js').AbstractCommonMagicLampEffect} options.EffectClass - Concrete effect subclass.
+   * @param {(wm: object, actor: Meta.WindowActor) => void} options.completeFallback - Direct `Shell.WM` completion callback.
+   * @param {boolean} options.skipMetaUnminimize - Suppresses `meta_window.unminimize()` when canceling an in-flight unminimize.
+   * @param {boolean} options.showBeforeEffect - Whether to ensure `actor.show()` before starting deformation.
+   */
   _handleWindowTransition(
     actor,
     {
@@ -235,6 +277,9 @@ export default class GnomeMagicLampExtension extends Extension {
     }
   }
 
+  /**
+   * Disconnects all `global.window_manager` signal handlers registered during `enable()`.
+   */
   _disconnectWindowSignals() {
     if (this._minimizeId) {
       global.window_manager?.disconnect?.(this._minimizeId);
@@ -252,6 +297,17 @@ export default class GnomeMagicLampExtension extends Extension {
     }
   }
 
+  /**
+   * Resolves the target icon geometry rectangle for `actor` in global stage coordinates.
+   * Priority order:
+   * 1. Native `meta_window.get_icon_geometry()` (set by Dash-to-Dock, Dash-to-Panel,
+   *    or GNOME Classic Window List for the window's actual taskbar icon).
+   * 2. Live Overview Dash icon via `_findDashIconForActor(actor)`.
+   * 3. Bottom-center fallback on the window's resolved monitor.
+   *
+   * @param {Meta.WindowActor} actor - Window actor being animated.
+   * @returns {{ x: number, y: number, width: number, height: number }}
+   */
   _getIcon(actor) {
     if (!actor?.meta_window) {
       logger.log(
@@ -266,19 +322,7 @@ export default class GnomeMagicLampExtension extends Extension {
       ? actor.meta_window.get_wm_class?.() || 'Window'
       : '';
 
-    // Try live dash lookup first
-    const dashIcon = this._findDashIconForActor(actor);
-    if (dashIcon) {
-      if (loggingEnabled) {
-        logger.log(
-          true,
-          `[getIcon] "${windowLabel}" Resolved via live dash: x=${dashIcon.x}, y=${dashIcon.y}`
-        );
-      }
-      return dashIcon;
-    }
-
-    // Fall back to native window manager icon geometry
+    // Prefer native window manager icon geometry (published by docks/panels per monitor)
     const [hasIcon, icon] = actor.meta_window.get_icon_geometry?.() || [
       false,
       null,
@@ -298,12 +342,23 @@ export default class GnomeMagicLampExtension extends Extension {
       };
     }
 
-    // Try calculating positions based on monitor
-    const monitorIndex = actor.meta_window.get_monitor?.() ?? 0;
-    const monitor =
-      Main.layoutManager?.monitors?.[monitorIndex] ||
-      Main.layoutManager?.primaryMonitor ||
-      Main.layoutManager?.monitors?.[0];
+    // Fall back to live Overview Dash icon lookup
+    const dashIcon = this._findDashIconForActor(actor);
+    if (dashIcon) {
+      if (loggingEnabled) {
+        logger.log(
+          true,
+          `[getIcon] "${windowLabel}" Resolved via live dash: x=${dashIcon.x}, y=${dashIcon.y}`
+        );
+      }
+      return dashIcon;
+    }
+
+    // Fall back to bottom-center of the window's monitor
+    const monitor = resolveMonitorForWindow(
+      Main.layoutManager,
+      actor.meta_window
+    );
     if (!monitor) {
       if (loggingEnabled) {
         logger.log(
@@ -314,7 +369,6 @@ export default class GnomeMagicLampExtension extends Extension {
       return { x: 0, y: 0, width: 0, height: 0 };
     }
 
-    // Safe monitor bottom-center fallback
     if (loggingEnabled) {
       logger.log(
         true,
@@ -329,6 +383,12 @@ export default class GnomeMagicLampExtension extends Extension {
     };
   }
 
+  /**
+   * Probes GNOME Shell's Overview Dash for the icon matching `actor.meta_window`.
+   *
+   * @param {Meta.WindowActor} actor - Window actor being resolved.
+   * @returns {{ x: number, y: number, width: number, height: number } | null}
+   */
   _findDashIconForActor(actor) {
     return findDashIconForWindow(
       Main.overview,
@@ -338,6 +398,13 @@ export default class GnomeMagicLampExtension extends Extension {
     );
   }
 
+  /**
+   * Destroys any active Magic Lamp minimize or unminimize effects on `actor`.
+   *
+   * @param {Meta.WindowActor} actor - Target window actor.
+   * @param {object} [options] - Cleanup options.
+   * @param {boolean} [options.skipMetaUnminimize=false] - Suppresses `meta_window.unminimize()` during teardown.
+   */
   _removeEffects(actor, { skipMetaUnminimize = false } = {}) {
     if (!actor) return;
 

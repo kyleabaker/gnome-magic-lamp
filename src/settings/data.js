@@ -23,8 +23,6 @@
  * along with gnome-shell extension gnome-magic-lamp.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
 export const EFFECT_OPTIONS = Object.freeze(['default', 'sine']);
 
 export const DEFAULT_SETTINGS = Object.freeze({

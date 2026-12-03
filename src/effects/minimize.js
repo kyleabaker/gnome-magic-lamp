@@ -23,8 +23,6 @@
  * along with gnome-shell extension gnome-magic-lamp.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-'use strict';
-
 import GObject from 'gi://GObject';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -39,7 +37,7 @@ import { completeWindowManagerMinimize } from '../utils/shellCompat.js';
  */
 export class MagicLampMinimizeEffect extends AbstractCommonMagicLampEffect {
   static {
-    GObject.registerClass(this);
+    GObject.registerClass({ GTypeName: 'GnomeMagicLamp_MinimizeEffect' }, this);
   }
 
   /**
@@ -66,16 +64,13 @@ export class MagicLampMinimizeEffect extends AbstractCommonMagicLampEffect {
   }
 
   /**
-   * Updates the deformation parameters `k` and `j` for the given normalized progress.
+   * Applies normalized timeline progress and split threshold to compute
+   * minimize deformation parameters `k` (taper) and `j` (collapse).
    *
-   * @param {number} progress - Normalized timeline progress in [0, 1].
+   * @param {number} p - Normalized timeline progress in [0, 1].
+   * @param {number} split - Phase split threshold in (0, 1).
    */
-  update_progress(progress) {
-    const p = Number.isFinite(progress)
-      ? Math.max(0, Math.min(1, progress))
-      : 0;
-    const split = this.split > 0 && this.split < 1 ? this.split : 0.3;
-
+  _applyProgress(p, split) {
     this.k = p <= split ? easeOutCubic(p / split, this.EASE_OUT) : 1;
 
     this.j =

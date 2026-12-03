@@ -21,7 +21,9 @@
       <range min="100.0" max="1000.0" />
       <default>400</default>
       <summary>Duration</summary>
-      <description>Base animation duration in milliseconds.</description>
+      <description>
+        Base animation duration in milliseconds (100–1000).
+      </description>
     </key>
 
     <key type="b" name="ease-out">
@@ -37,7 +39,7 @@
       <default>20.0</default>
       <summary>X Tiles</summary>
       <description>
-        Horizontal mesh tile resolution for window deformation.
+        Horizontal mesh tile resolution for window deformation (3–50).
       </description>
     </key>
 
@@ -46,14 +48,17 @@
       <default>20.0</default>
       <summary>Y Tiles</summary>
       <description>
-        Vertical mesh tile resolution for window deformation.
+        Vertical mesh tile resolution for window deformation (3–50).
       </description>
     </key>
 
     <key type="b" name="enable-logging">
       <default>false</default>
       <summary>Enable Logging</summary>
-      <description>Enable logging for debugging.</description>
+      <description>
+        Enable diagnostic logging for debugging. Output is written to the system
+        journal (journalctl /usr/bin/gnome-shell).
+      </description>
     </key>
   </schema>
 </schemalist>

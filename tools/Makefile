@@ -1,4 +1,4 @@
-# Makefile for GNOME gnome-magic-lamp Windows Extension
+# Makefile for GNOME Magic Lamp Extension
 #
 # Usage:
 #   make -f tools/Makefile          # Builds the zip package (default)
@@ -131,4 +131,4 @@ install: zip
 	$(GNOME_EXTENSIONS) install "$(ZIP_PATH)" --force
 	@$(call log_info,Enabling GNOME extension...)
 	$(GNOME_EXTENSIONS) enable "$(UUID)"
-	@$(call log_info,Build and install complete. Please restart GNOME Shell (Alt+F2, r) or log out/in.)
+	@$(call log_info,Build and install complete. Please log out and log back in to reload GNOME Shell.)
