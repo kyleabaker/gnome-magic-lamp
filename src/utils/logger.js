@@ -26,35 +26,52 @@
 const PREFIX = '[GnomeMagicLamp]';
 
 /**
+ * Strip ASCII/C1 control characters (including CR, LF, NUL, and ESC/ANSI sequences)
+ * and cap log payload length to prevent journal/terminal escape injection.
+ *
+ * @param {*} value - Raw log payload.
+ * @returns {string} Sanitized single-line string.
+ */
+function sanitizeLogText(value) {
+  return (
+    String(value)
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+      .slice(0, 256)
+  );
+}
+
+/**
  * Conditional console logger gated by the extension's `enable-logging` setting.
  */
 export const logger = {
   log: (isEnabled, message) => {
     if (!isEnabled) return;
-    console.log(`${PREFIX} ${message}`);
+    console.log(`${PREFIX} ${sanitizeLogText(message)}`);
   },
 
   debug: (isEnabled, message) => {
     if (!isEnabled) return;
-    console.debug(`${PREFIX} ${message}`);
+    console.debug(`${PREFIX} ${sanitizeLogText(message)}`);
   },
 
   info: (isEnabled, message) => {
     if (!isEnabled) return;
-    console.info(`${PREFIX} ${message}`);
+    console.info(`${PREFIX} ${sanitizeLogText(message)}`);
   },
 
   warn: (isEnabled, message) => {
     if (!isEnabled) return;
-    console.warn(`${PREFIX} ${message}`);
+    console.warn(`${PREFIX} ${sanitizeLogText(message)}`);
   },
 
   error: (isEnabled, message, exception = null) => {
     if (!isEnabled) return;
+    const safeMessage = sanitizeLogText(message);
     if (exception !== null && exception !== undefined) {
-      console.error(`${PREFIX} ${message}:\n${exception}`);
+      console.error(`${PREFIX} ${safeMessage}:\n${sanitizeLogText(exception)}`);
     } else {
-      console.error(`${PREFIX} ${message}`);
+      console.error(`${PREFIX} ${safeMessage}`);
     }
   },
 };

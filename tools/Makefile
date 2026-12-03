@@ -49,8 +49,8 @@ define log_error
     echo -e "$(RED)[ERROR]$(NC) $1"
 endef
 
-# Read UUID from metadata.json (evaluated once)
-UUID := $(shell $(JQ) -r .uuid $(METADATA))
+# Read UUID from metadata.json (evaluated once when jq is available)
+UUID := $(shell command -v $(JQ) >/dev/null 2>&1 && $(JQ) -er '.uuid' $(METADATA) 2>/dev/null)
 ZIPNAME := $(UUID).zip
 ZIP_PATH := $(DIST_DIR)/$(ZIPNAME)
 
@@ -62,11 +62,12 @@ ZIP_PATH := $(DIST_DIR)/$(ZIPNAME)
 
 all: zip
 
-# Check required build commands
+# Check required build commands and metadata UUID
 check:
 	@for cmd in $(NPM) $(JQ) $(GLIB_COMPILE_SCHEMAS) $(ZIP); do \
 		command -v $$cmd >/dev/null 2>&1 || { $(call log_error,$$cmd is required but not installed.); exit 1; }; \
 	done
+	@[[ "$(UUID)" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$$ ]] || { $(call log_error,Invalid UUID in $(METADATA): $(UUID)); exit 1; }
 
 # Format code (explicitly mutates source files)
 format: check

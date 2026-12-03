@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "test": "node --import ./tests/helpers/gjs-env.js --test 'tests/**/*.test.js'",
+    "test:fuzz": "gjs -m tools/fuzz-gjs.js",
     "test:smoke": "./tools/smoke-test",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

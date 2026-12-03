@@ -5,6 +5,10 @@
     path="/org/gnome/shell/extensions/com/github/kyleabaker/gnome-magic-lamp/"
   >
     <key type="s" name="effect">
+      <choices>
+        <choice value="default" />
+        <choice value="sine" />
+      </choices>
       <default>"default"</default>
       <summary>Effect</summary>
       <description>
@@ -14,6 +18,7 @@
     </key>
 
     <key type="d" name="duration">
+      <range min="100.0" max="1000.0" />
       <default>400</default>
       <summary>Duration</summary>
       <description>Base animation duration in milliseconds.</description>
@@ -28,6 +33,7 @@
     </key>
 
     <key type="d" name="x-tiles">
+      <range min="3.0" max="50.0" />
       <default>20.0</default>
       <summary>X Tiles</summary>
       <description>
@@ -36,6 +42,7 @@
     </key>
 
     <key type="d" name="y-tiles">
+      <range min="3.0" max="50.0" />
       <default>20.0</default>
       <summary>Y Tiles</summary>
       <description>

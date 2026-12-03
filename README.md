@@ -14,11 +14,15 @@ GNOME Magic Lamp is a window minimize and maximize animation effect for GNOME Sh
 If you have `curl` and `jq` installed, you can install the latest release directly without cloning the repository:
 
 ```bash
-curl -s https://api.github.com/repos/kyleabaker/gnome-magic-lamp/releases/latest \
-| jq -r '.assets[] | select(.name | endswith(".zip")) | .browser_download_url' \
-| xargs curl -L -o extension.zip \
-&& gnome-extensions install --force extension.zip \
-&& rm extension.zip
+(
+  TMP_DIR=$(mktemp -d)
+  trap 'rm -rf "$TMP_DIR"' EXIT
+  URL=$(curl -fsSL --proto '=https' --tlsv1.2 \
+    https://api.github.com/repos/kyleabaker/gnome-magic-lamp/releases/latest \
+    | jq -er 'first(.assets[] | select(.name | endswith(".zip")) | .browser_download_url)')
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$TMP_DIR/extension.zip" "$URL"
+  gnome-extensions install --force "$TMP_DIR/extension.zip"
+)
 ```
 
 > **Note:** After running this, log out and log back in (or on legacy Xorg, press `Alt+F2`, type `r`, and press `Enter`) for the extension to appear in your list. Then, enable it via the "Extensions" app.

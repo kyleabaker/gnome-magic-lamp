@@ -470,6 +470,112 @@ test('GnomeMagicLampExtension: kill-window-effects removes active effect without
   ext.disable();
 });
 
+test('GnomeMagicLampExtension: enforces MAX_CONCURRENT_EFFECTS cap and falls back cleanly on burst floods (HIGH-02)', () => {
+  mockState.reset();
+  let completedMinimizeCalls = 0;
+  let completedUnminimizeCalls = 0;
+
+  MainMock.wm._shouldAnimateActor = () => true;
+  MainMock.wm._shellwm.completed_minimize = () => {
+    completedMinimizeCalls++;
+  };
+  MainMock.wm._shellwm.completed_unminimize = () => {
+    completedUnminimizeCalls++;
+  };
+
+  const ext = new GnomeMagicLampExtension(createMockGioSettings());
+  ext.enable();
+
+  const actors = [];
+  for (let i = 0; i < 8; i++) {
+    const parent = new MockContainer('window_group');
+    const actor = new MockActor({
+      parent,
+      metaWindow: {
+        get_wm_class: () => `App${i}`,
+        get_monitor: () => 0,
+        get_icon_geometry: () => [false, null],
+      },
+    });
+    parent.add_child(actor);
+    actors.push(actor);
+  }
+  mockState.windowActors = actors;
+
+  // First 6 transitions attach active effects
+  for (let i = 0; i < 6; i++) {
+    globalThis.global.window_manager.emit('minimize', actors[i]);
+    assert.ok(actors[i].get_effect('minimize-magic-lamp-effect'));
+  }
+  assert.equal(completedMinimizeCalls, 0);
+
+  // 7th concurrent minimize hits concurrency cap and completes via fallback
+  globalThis.global.window_manager.emit('minimize', actors[6]);
+  assert.equal(actors[6].get_effect('minimize-magic-lamp-effect'), null);
+  assert.equal(completedMinimizeCalls, 1);
+
+  // 8th concurrent unminimize hits concurrency cap, shows actor, and completes via fallback
+  actors[7].hide();
+  globalThis.global.window_manager.emit('unminimize', actors[7]);
+  assert.equal(actors[7].get_effect('unminimize-magic-lamp-effect'), null);
+  assert.equal(actors[7].visible, true);
+  assert.equal(completedUnminimizeCalls, 1);
+
+  // Once one active effect finishes, a new effect can attach again
+  actors[0].get_effect('minimize-magic-lamp-effect').destroy();
+  assert.equal(completedMinimizeCalls, 2);
+
+  globalThis.global.window_manager.emit('minimize', actors[6]);
+  assert.ok(actors[6].get_effect('minimize-magic-lamp-effect'));
+
+  ext.disable();
+});
+
+test('GnomeMagicLampExtension: _getIcon logs wm_class instead of sensitive window titles (HIGH-06)', () => {
+  mockState.reset();
+  const captured = [];
+  const origLog = console.log;
+  console.log = (msg) => captured.push(msg);
+
+  try {
+    const gioSettings = createMockGioSettings({ 'enable-logging': true });
+    const ext = new GnomeMagicLampExtension(gioSettings);
+    ext.enable();
+
+    let titleReadCount = 0;
+    const actor = new MockActor({
+      metaWindow: {
+        get_title: () => {
+          titleReadCount++;
+          return 'Secret Bank Password\n\x1b[31mForged';
+        },
+        get_wm_class: () => 'org.gnome.Browser\n\x1b[31mClass',
+        get_monitor: () => 0,
+        get_icon_geometry: () => [
+          true,
+          { x: 100, y: 1030, width: 48, height: 48 },
+        ],
+      },
+    });
+
+    ext._getIcon(actor);
+    assert.equal(titleReadCount, 0);
+    assert.ok(
+      captured.some(
+        (line) =>
+          line.includes('org.gnome.Browser') &&
+          !line.includes('Secret Bank Password') &&
+          !line.includes('\n') &&
+          !line.includes('\x1b')
+      )
+    );
+
+    ext.disable();
+  } finally {
+    console.log = origLog;
+  }
+});
+
 test('Prefs: fillPreferencesWindow uses Adw.ComboRow, retains no GTK widgets on instance, and syncs/resets cleanly (MED-06)', () => {
   const gioSettings = createMockGioSettings({
     effect: 'sine',

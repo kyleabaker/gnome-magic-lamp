@@ -32,6 +32,9 @@ import { logger } from './logger.js';
  * gracefully with diagnostic warnings rather than throwing uncaught exceptions.
  */
 
+const MINIMIZE_CALLER_RE =
+  /(?:^|\n)(?:_(?:un)?minimizeWindow@|\s+at\s+(?:[^\s(]+\.)?_(?:un)?minimizeWindow(?:\s|\())/;
+
 /**
  * Patches private GNOME Shell window manager animation hooks atomically to suppress
  * stock minimize/unminimize animations while the Magic Lamp effect runs.
@@ -55,21 +58,34 @@ export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
     return false;
   }
 
-  if (!wm._shouldAnimateActor._isMagicLampWrapper) {
+  if (wm._shouldAnimateActor._isMagicLampWrapper) {
+    wm._shouldAnimateActor._active = true;
+    wm._magicLampShouldAnimateWrapper = wm._shouldAnimateActor;
+    if (
+      !wm.original_shouldAnimateActor &&
+      typeof wm._shouldAnimateActor._origShouldAnimate === 'function'
+    ) {
+      wm.original_shouldAnimateActor =
+        wm._shouldAnimateActor._origShouldAnimate;
+    }
+  } else {
+    const origShouldAnimate = wm._shouldAnimateActor;
     if (!wm.original_shouldAnimateActor) {
-      wm.original_shouldAnimateActor = wm._shouldAnimateActor;
+      wm.original_shouldAnimateActor = origShouldAnimate;
     }
     const wrappedShouldAnimateActor = (actor, types) => {
-      const stack = new Error().stack;
-      if (
-        stack?.includes('_minimizeWindow') ||
-        stack?.includes('_unminimizeWindow')
-      ) {
-        return false;
+      if (wrappedShouldAnimateActor._active) {
+        const stack = new Error().stack;
+        if (stack && MINIMIZE_CALLER_RE.test(stack)) {
+          return false;
+        }
       }
-      return wm.original_shouldAnimateActor?.call(wm, actor, types) ?? true;
+      return origShouldAnimate.call(wm, actor, types);
     };
     wrappedShouldAnimateActor._isMagicLampWrapper = true;
+    wrappedShouldAnimateActor._active = true;
+    wrappedShouldAnimateActor._origShouldAnimate = origShouldAnimate;
+    wm._magicLampShouldAnimateWrapper = wrappedShouldAnimateActor;
     wm._shouldAnimateActor = wrappedShouldAnimateActor;
   }
 
@@ -94,8 +110,16 @@ export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
 export function restoreWindowManagerHooks(wm) {
   if (!wm) return;
 
+  if (wm._magicLampShouldAnimateWrapper) {
+    wm._magicLampShouldAnimateWrapper._active = false;
+    wm._magicLampShouldAnimateWrapper = null;
+  }
+
   if (typeof wm.original_shouldAnimateActor === 'function') {
-    wm._shouldAnimateActor = wm.original_shouldAnimateActor;
+    if (wm._shouldAnimateActor?._isMagicLampWrapper) {
+      wm._shouldAnimateActor._active = false;
+      wm._shouldAnimateActor = wm.original_shouldAnimateActor;
+    }
     wm.original_shouldAnimateActor = null;
   }
 
@@ -179,7 +203,9 @@ export function findDashIconForWindow(
   }
 
   try {
-    dash._redisplay?.();
+    if ((dashBox.get_children()?.length ?? 0) === 0) {
+      dash._redisplay?.();
+    }
   } catch (e) {
     logger.warn(
       isLoggingEnabled,

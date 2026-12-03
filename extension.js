@@ -47,6 +47,7 @@ import {
 
 const MINIMIZE_EFFECT_NAME = 'minimize-magic-lamp-effect';
 const UNMINIMIZE_EFFECT_NAME = 'unminimize-magic-lamp-effect';
+const MAX_CONCURRENT_EFFECTS = 6;
 
 /**
  * https://github.com/GNOME/gnome-shell/blob/master/js/ui/windowManager.js
@@ -201,7 +202,8 @@ export default class GnomeMagicLampExtension extends Extension {
       Main.overview?.visible ||
       (Main.modalCount ?? 0) > 0 ||
       !animationsEnabled ||
-      !onActiveWs
+      !onActiveWs ||
+      (this._activeEffects?.size ?? 0) >= MAX_CONCURRENT_EFFECTS
     ) {
       if (showBeforeEffect && onActiveWs) actor.show?.();
       completeFallback(Main.wm, actor);
@@ -259,15 +261,20 @@ export default class GnomeMagicLampExtension extends Extension {
       return { x: 0, y: 0, width: 0, height: 0 };
     }
 
-    const windowTitle = actor.meta_window.get_title?.() || 'Unknown Window';
+    const loggingEnabled = this.ENABLE_LOGGING;
+    const windowLabel = loggingEnabled
+      ? actor.meta_window.get_wm_class?.() || 'Window'
+      : '';
 
-    // Try live dash lookup first (forces redisplay to calculate positions outside overview)
+    // Try live dash lookup first
     const dashIcon = this._findDashIconForActor(actor);
     if (dashIcon) {
-      logger.log(
-        this.ENABLE_LOGGING,
-        `[getIcon] "${windowTitle}" Resolved via live dash: x=${dashIcon.x}, y=${dashIcon.y}`
-      );
+      if (loggingEnabled) {
+        logger.log(
+          true,
+          `[getIcon] "${windowLabel}" Resolved via live dash: x=${dashIcon.x}, y=${dashIcon.y}`
+        );
+      }
       return dashIcon;
     }
 
@@ -277,10 +284,12 @@ export default class GnomeMagicLampExtension extends Extension {
       null,
     ];
     if (hasIcon && icon && icon.width > 0 && icon.height > 0) {
-      logger.log(
-        this.ENABLE_LOGGING,
-        `[getIcon] "${windowTitle}" Resolved via window manager icon geometry`
-      );
+      if (loggingEnabled) {
+        logger.log(
+          true,
+          `[getIcon] "${windowLabel}" Resolved via window manager icon geometry`
+        );
+      }
       return {
         x: icon.x,
         y: icon.y,
@@ -296,18 +305,22 @@ export default class GnomeMagicLampExtension extends Extension {
       Main.layoutManager?.primaryMonitor ||
       Main.layoutManager?.monitors?.[0];
     if (!monitor) {
-      logger.log(
-        this.ENABLE_LOGGING,
-        `[getIcon] "${windowTitle}" Falling back to non-monitor default`
-      );
+      if (loggingEnabled) {
+        logger.log(
+          true,
+          `[getIcon] "${windowLabel}" Falling back to non-monitor default`
+        );
+      }
       return { x: 0, y: 0, width: 0, height: 0 };
     }
 
     // Safe monitor bottom-center fallback
-    logger.log(
-      this.ENABLE_LOGGING,
-      `[getIcon] "${windowTitle}" Falling back to monitor bottom-center`
-    );
+    if (loggingEnabled) {
+      logger.log(
+        true,
+        `[getIcon] "${windowLabel}" Falling back to monitor bottom-center`
+      );
+    }
     return {
       x: monitor.x + monitor.width / 2,
       y: monitor.y + monitor.height,

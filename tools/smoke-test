@@ -8,6 +8,10 @@ fi
 
 echo "[SMOKE] Validating metadata.json..."
 UUID=$(jq -er '.uuid' metadata.json)
+if [[ ! "$UUID" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]]; then
+  echo "[SMOKE][ERROR] Invalid UUID in metadata.json: $UUID" >&2
+  exit 1
+fi
 SCHEMA_ID=$(jq -er '."settings-schema"' metadata.json)
 jq -e '."shell-version" | (type == "array" and length > 0)' metadata.json >/dev/null
 jq -e '.version | (type == "number" and . >= 1)' metadata.json >/dev/null
