@@ -199,6 +199,44 @@ export function resolveMonitorForWindow(layoutManager, metaWindow) {
 }
 
 /**
+ * Determines whether a privileged GNOME Shell modal (system modal dialog such as
+ * Polkit authentication, or lock/unlock/login screen) is currently active.
+ * Benign Shell UI grabs (dock popups, menus, Alt+Tab switcher) also increment
+ * `Main.modalCount` and must not suppress window animations.
+ *
+ * @param {object} main - `Main` module namespace (`modalCount`, `actionMode`, `modalActorFocusStack`).
+ * @param {object} [actionModes] - `Shell.ActionMode` flags enum.
+ * @returns {boolean} True when a privileged modal grab is active.
+ */
+export function isPrivilegedModalActive(main, actionModes) {
+  if ((main?.modalCount ?? 0) <= 0) return false;
+
+  const privilegedMask =
+    (actionModes?.SYSTEM_MODAL ?? 0) |
+    (actionModes?.LOCK_SCREEN ?? 0) |
+    (actionModes?.UNLOCK_SCREEN ?? 0) |
+    (actionModes?.LOGIN_SCREEN ?? 0);
+
+  if (privilegedMask === 0 || typeof main?.actionMode !== 'number') {
+    return true;
+  }
+
+  if ((main.actionMode & privilegedMask) !== 0) {
+    return true;
+  }
+
+  if (Array.isArray(main.modalActorFocusStack)) {
+    return main.modalActorFocusStack.some(
+      (record) =>
+        typeof record?.actionMode === 'number' &&
+        (record.actionMode & privilegedMask) !== 0
+    );
+  }
+
+  return false;
+}
+
+/**
  * Resolves the screen rectangle of the GNOME Shell Dash icon associated with `metaWindow`.
  * Probes private dash internals (`_box` / `_dashContainer`, `_redisplay`, `_delegate.app`)
  * defensively and returns `null` when unavailable or unallocated.

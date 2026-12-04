@@ -441,12 +441,20 @@ test('AbstractCommonMagicLampEffect: aborts cleanly on monitors-changed or when 
   assert.equal(effect2._isDestroying, true);
   assert.equal(actor.get_effect('minimize'), null);
 
-  // Active modal dialog during frame tick
+  // Benign popup grab during frame tick must NOT abort animation
+  const ActionMode = globalThis.__GJS_MOCKS__.Shell.ActionMode;
   mockState.overviewVisible = false;
   const effect3 = new MagicLampMinimizeEffect();
   actor.add_effect_with_name('minimize', effect3);
   mockState.modalCount = 1;
+  mockState.actionMode = ActionMode.POPUP;
   effect3.timerId.emit('new-frame', 16);
+  assert.equal(effect3._isDestroying, false);
+  assert.equal(actor.get_effect('minimize'), effect3);
+
+  // Active privileged system modal dialog during frame tick aborts cleanly
+  mockState.actionMode = ActionMode.SYSTEM_MODAL;
+  effect3.timerId.emit('new-frame', 32);
   assert.equal(effect3._isDestroying, true);
   assert.equal(actor.get_effect('minimize'), null);
 });

@@ -24,6 +24,7 @@ import {
   completeWindowManagerMinimize,
   completeWindowManagerTransition,
   completeWindowManagerUnminimize,
+  isPrivilegedModalActive,
   patchWindowManagerHooks,
   resolveMonitorForWindow,
   restoreWindowManagerHooks,
@@ -442,4 +443,75 @@ test('GnomeMagicLampExtension: skips patching atomically on GNOME Shell private 
 
   assert.doesNotThrow(() => ext.disable());
   MainMock.wm._shouldAnimateActor = origShouldAnimate;
+});
+
+test('shellCompat: isPrivilegedModalActive distinguishes privileged system/lock modals from benign UI grabs', () => {
+  const ActionMode = globalThis.__GJS_MOCKS__.Shell.ActionMode;
+
+  assert.equal(
+    isPrivilegedModalActive(
+      { modalCount: 0, actionMode: ActionMode.SYSTEM_MODAL },
+      ActionMode
+    ),
+    false
+  );
+
+  // Benign grabs (dock popup/preview, Alt+Tab, workspace animation, Looking Glass) must not block
+  for (const benignMode of [
+    ActionMode.NONE,
+    ActionMode.NORMAL,
+    ActionMode.POPUP,
+    ActionMode.LOOKING_GLASS,
+  ]) {
+    assert.equal(
+      isPrivilegedModalActive(
+        {
+          modalCount: 1,
+          actionMode: benignMode,
+          modalActorFocusStack: [{ actionMode: ActionMode.NORMAL }],
+        },
+        ActionMode
+      ),
+      false
+    );
+  }
+
+  // Privileged modals (Polkit/system modal, lock/unlock/login screens) must block
+  for (const privMode of [
+    ActionMode.SYSTEM_MODAL,
+    ActionMode.LOCK_SCREEN,
+    ActionMode.UNLOCK_SCREEN,
+    ActionMode.LOGIN_SCREEN,
+  ]) {
+    assert.equal(
+      isPrivilegedModalActive(
+        { modalCount: 1, actionMode: privMode, modalActorFocusStack: [] },
+        ActionMode
+      ),
+      true
+    );
+  }
+
+  // Nested popup opened above a system modal still reports privileged modal active
+  assert.equal(
+    isPrivilegedModalActive(
+      {
+        modalCount: 2,
+        actionMode: ActionMode.POPUP,
+        modalActorFocusStack: [
+          { actionMode: ActionMode.NORMAL },
+          { actionMode: ActionMode.SYSTEM_MODAL },
+        ],
+      },
+      ActionMode
+    ),
+    true
+  );
+
+  // Missing actionMode metadata fails closed when modalCount > 0
+  assert.equal(isPrivilegedModalActive({ modalCount: 1 }, ActionMode), true);
+  assert.equal(
+    isPrivilegedModalActive({ modalCount: 1, actionMode: 0 }, null),
+    true
+  );
 });
