@@ -39,6 +39,7 @@ import {
   completeWindowManagerMinimize,
   completeWindowManagerUnminimize,
   findDashIconForWindow,
+  isPrivilegedModalActive,
   patchWindowManagerHooks,
   resolveMonitorForWindow,
   restoreWindowManagerHooks,
@@ -242,7 +243,7 @@ export default class GnomeMagicLampExtension extends Extension {
 
     if (
       Main.overview?.visible ||
-      (Main.modalCount ?? 0) > 0 ||
+      isPrivilegedModalActive(Main, Shell.ActionMode) ||
       !animationsEnabled ||
       !onActiveWs ||
       (this._activeEffects?.size ?? 0) >= MAX_CONCURRENT_EFFECTS

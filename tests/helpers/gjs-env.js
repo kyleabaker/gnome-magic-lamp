@@ -23,6 +23,15 @@ export const mockState = {
     this._modalCount = val;
     globalThis.__GJS_MOCKS__?._setModalCount?.(val);
   },
+  _actionMode: 1, // Shell.ActionMode.NORMAL
+  get actionMode() {
+    return this._actionMode;
+  },
+  set actionMode(val) {
+    this._actionMode = val;
+    globalThis.__GJS_MOCKS__?._setActionMode?.(val);
+  },
+  modalActorFocusStack: [],
   animationsEnabled: true,
   activeWorkspace: null,
   dashBox: null,
@@ -36,6 +45,8 @@ export const mockState = {
     this.primaryMonitor = this.monitors[0];
     this.overviewVisible = false;
     this.modalCount = 0;
+    this.actionMode = 1; // Shell.ActionMode.NORMAL
+    this.modalActorFocusStack.length = 0;
     this.animationsEnabled = true;
     this.activeWorkspace = null;
     this.dashBox = null;
@@ -257,6 +268,10 @@ export const MainMock = {
   get modalCount() {
     return mockState.modalCount;
   },
+  get actionMode() {
+    return mockState.actionMode;
+  },
+  modalActorFocusStack: mockState.modalActorFocusStack,
   layoutManager: new (class extends SignalEmitter {
     get monitors() {
       return mockState.monitors;
@@ -345,6 +360,17 @@ globalThis.__GJS_MOCKS__ = {
     },
   },
   Shell: {
+    ActionMode: {
+      NONE: 0,
+      NORMAL: 1 << 0,
+      OVERVIEW: 1 << 1,
+      LOCK_SCREEN: 1 << 2,
+      UNLOCK_SCREEN: 1 << 3,
+      LOGIN_SCREEN: 1 << 4,
+      SYSTEM_MODAL: 1 << 5,
+      LOOKING_GLASS: 1 << 6,
+      POPUP: 1 << 7,
+    },
     WindowTracker: {
       get_default: () => ({
         get_window_app: (metaWin) =>
@@ -634,7 +660,7 @@ const MODULE_MAP = {
   'gi://Adw': 'export default globalThis.__GJS_MOCKS__.Adw;',
   'gi://Gtk': 'export default globalThis.__GJS_MOCKS__.Gtk;',
   'resource:///org/gnome/shell/ui/main.js':
-    'export const uiGroup = globalThis.__GJS_MOCKS__.Main.uiGroup; export const modalDialogGroup = globalThis.__GJS_MOCKS__.Main.modalDialogGroup; export const layoutManager = globalThis.__GJS_MOCKS__.Main.layoutManager; export const overview = globalThis.__GJS_MOCKS__.Main.overview; export const wm = globalThis.__GJS_MOCKS__.Main.wm; export let modalCount = 0; globalThis.__GJS_MOCKS__._setModalCount = (v) => { modalCount = v; };',
+    'export const uiGroup = globalThis.__GJS_MOCKS__.Main.uiGroup; export const modalDialogGroup = globalThis.__GJS_MOCKS__.Main.modalDialogGroup; export const layoutManager = globalThis.__GJS_MOCKS__.Main.layoutManager; export const overview = globalThis.__GJS_MOCKS__.Main.overview; export const wm = globalThis.__GJS_MOCKS__.Main.wm; export const modalActorFocusStack = globalThis.__GJS_MOCKS__.Main.modalActorFocusStack; export let modalCount = 0; export let actionMode = 1; globalThis.__GJS_MOCKS__._setModalCount = (v) => { modalCount = v; }; globalThis.__GJS_MOCKS__._setActionMode = (v) => { actionMode = v; };',
   'resource:///org/gnome/shell/extensions/extension.js':
     'export const Extension = globalThis.__GJS_MOCKS__.Extension;',
   'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js':

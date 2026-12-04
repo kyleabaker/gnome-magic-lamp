@@ -25,6 +25,7 @@
  */
 import GObject from 'gi://GObject';
 import Clutter from 'gi://Clutter';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -35,7 +36,10 @@ import {
   SETTING_RANGES,
 } from '../settings/data.js';
 import { logger } from '../utils/logger.js';
-import { resolveMonitorForWindow } from '../utils/shellCompat.js';
+import {
+  isPrivilegedModalActive,
+  resolveMonitorForWindow,
+} from '../utils/shellCompat.js';
 
 const DEFAULT_SPLIT = 0.3;
 const ICON_EDGE_EPSILON = 40;
@@ -697,7 +701,10 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
    */
   // eslint-disable-next-line no-unused-vars
   on_tick_elapsed(timer, _msecs) {
-    if (Main.overview?.visible || (Main.modalCount ?? 0) > 0) {
+    if (
+      Main.overview?.visible ||
+      isPrivilegedModalActive(Main, Shell.ActionMode)
+    ) {
       this.destroy();
       return;
     }

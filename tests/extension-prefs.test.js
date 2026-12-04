@@ -375,20 +375,33 @@ test('GnomeMagicLampExtension: enforces modal, accessibility enable-animations, 
     return actor;
   };
 
-  // 1. Active modal dialog blocks animation
+  const ActionMode = globalThis.__GJS_MOCKS__.Shell.ActionMode;
+
+  // 1. Privileged system modal dialog blocks animation
   mockState.modalCount = 1;
+  mockState.actionMode = ActionMode.SYSTEM_MODAL;
   const modalActor = makeActor(true);
   globalThis.global.window_manager.emit('minimize', modalActor);
   assert.equal(modalActor.get_effect('minimize-magic-lamp-effect'), null);
   assert.equal(completedMinimizeCalls, 1);
+
+  // 1b. Benign UI grab (e.g. dock popup/preview with modalCount=1) still animates
+  mockState.modalCount = 1;
+  mockState.actionMode = ActionMode.POPUP;
+  const dockUnminActor = makeActor(true);
+  globalThis.global.window_manager.emit('unminimize', dockUnminActor);
+  assert.ok(dockUnminActor.get_effect('unminimize-magic-lamp-effect'));
+  dockUnminActor.get_effect('unminimize-magic-lamp-effect').destroy();
+  assert.equal(completedUnminimizeCalls, 1);
   mockState.modalCount = 0;
+  mockState.actionMode = ActionMode.NORMAL;
 
   // 2. Accessibility enable-animations=false blocks animation
   mockState.animationsEnabled = false;
   const a11yActor = makeActor(true);
   globalThis.global.window_manager.emit('unminimize', a11yActor);
   assert.equal(a11yActor.get_effect('unminimize-magic-lamp-effect'), null);
-  assert.equal(completedUnminimizeCalls, 1);
+  assert.equal(completedUnminimizeCalls, 2);
   mockState.animationsEnabled = true;
 
   // 3. Inactive workspace window skips animation and is not shown onto active screen
@@ -397,7 +410,7 @@ test('GnomeMagicLampExtension: enforces modal, accessibility enable-animations, 
   globalThis.global.window_manager.emit('unminimize', inactiveActor);
   assert.equal(inactiveActor.get_effect('unminimize-magic-lamp-effect'), null);
   assert.equal(inactiveActor.visible, false);
-  assert.equal(completedUnminimizeCalls, 2);
+  assert.equal(completedUnminimizeCalls, 3);
 
   ext.disable();
 });
