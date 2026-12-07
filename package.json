@@ -1,6 +1,6 @@
 {
   "name": "GNOME Magic Lamp",
-  "version": "1.0.0",
+  "version": "1.0.4",
   "description": "GNOME Magic Lamp is a window minimize and unminimize animation effect for GNOME Shell inspired by Compiz.",
   "main": "extension.js",
   "type": "module",
