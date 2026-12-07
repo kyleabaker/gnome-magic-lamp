@@ -112,14 +112,17 @@ export default class Prefs extends ExtensionPreferences {
     );
     page.add(group2);
 
-    // Group 3: Logging & Reset
-    const group3 = Adw.PreferencesGroup.new();
+    // Group 3: Diagnostics
+    const diagnosticsGroup = new Adw.PreferencesGroup({
+      title: 'Diagnostics',
+    });
     const enableLoggingSwitch = this.addSwitchRow(
-      group3,
+      diagnosticsGroup,
       'Enable Logging',
       settings,
       'enable-logging',
-      settingsData.ENABLE_LOGGING
+      settingsData.ENABLE_LOGGING,
+      'Write verbose debug logs to the GNOME Shell journal.'
     );
 
     const syncEffectFromSettings = () => {
@@ -156,8 +159,13 @@ export default class Prefs extends ExtensionPreferences {
       }
     };
 
-    this.addResetRow(group3, settings, settingsData, syncUnboundControls);
-    page.add(group3);
+    this.addResetRow(
+      diagnosticsGroup,
+      settings,
+      settingsData,
+      syncUnboundControls
+    );
+    page.add(diagnosticsGroup);
 
     const changedSignal =
       typeof settings?.bind === 'function' ? 'changed::effect' : 'changed';
@@ -191,13 +199,16 @@ export default class Prefs extends ExtensionPreferences {
    * @param {Adw.PreferencesGroup} group - Target preferences group.
    * @param {string} title - Row title.
    * @param {Gtk.Widget} widget - Suffix widget to attach and mark activatable.
+   * @param {string} [subtitle] - Optional row subtitle.
    * @returns {Adw.ActionRow} Created row.
    */
-  _appendActionRow(group, title, widget) {
-    const row = Adw.ActionRow.new();
-    row.set_title(title);
+  _appendActionRow(group, title, widget, subtitle) {
+    const row = new Adw.ActionRow({
+      title,
+      ...(subtitle ? { subtitle } : {}),
+    });
     row.add_suffix(widget);
-    row.set_activatable_widget?.(widget);
+    row.set_activatable_widget(widget);
     group.add(row);
     return row;
   }
@@ -213,10 +224,10 @@ export default class Prefs extends ExtensionPreferences {
    */
   addResetRow(group, settings, settingsData, onReset) {
     const button = new Gtk.Button({
-      label: 'Reset',
+      label: 'Reset to Defaults',
       valign: Gtk.Align.CENTER,
-      tooltip_text: 'Reset to Defaults',
     });
+    button.add_css_class('destructive-action');
 
     button.connect('clicked', () => {
       const schemaKeys = settings?.settings_schema?.list_keys?.();
@@ -236,7 +247,12 @@ export default class Prefs extends ExtensionPreferences {
       onReset?.();
     });
 
-    this._appendActionRow(group, 'Reset to Defaults', button);
+    this._appendActionRow(
+      group,
+      'Restore Default Configuration',
+      button,
+      'Reset all animation, tile resolution, and logging preferences to their defaults.'
+    );
     return button;
   }
 
@@ -335,11 +351,13 @@ export default class Prefs extends ExtensionPreferences {
    * @param {Gio.Settings} settings - Extension GSettings instance.
    * @param {string} key - GSettings key name.
    * @param {{ get: Function, set: Function }} settingAccessor - Fallback boolean accessor.
+   * @param {string} [subtitle] - Optional row subtitle.
    * @returns {Adw.SwitchRow} Created switch row.
    */
-  addSwitchRow(group, labelText, settings, key, settingAccessor) {
+  addSwitchRow(group, labelText, settings, key, settingAccessor, subtitle) {
     const row = new Adw.SwitchRow({
       title: labelText,
+      ...(subtitle ? { subtitle } : {}),
     });
 
     if (typeof settings?.bind === 'function') {

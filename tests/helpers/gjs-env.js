@@ -434,8 +434,8 @@ globalThis.__GJS_MOCKS__ = {
         return new PreferencesGroup();
       }
 
-      constructor() {
-        this.title = '';
+      constructor(props = {}) {
+        this.title = props.title ?? '';
         this.rows = [];
       }
 
@@ -452,17 +452,27 @@ globalThis.__GJS_MOCKS__ = {
         return new ActionRow();
       }
 
-      constructor() {
-        this.title = '';
+      constructor(props = {}) {
+        this.title = props.title ?? '';
+        this.subtitle = props.subtitle ?? '';
         this.suffixes = [];
+        this.activatableWidget = null;
       }
 
       set_title(title) {
         this.title = title;
       }
 
+      set_subtitle(subtitle) {
+        this.subtitle = subtitle;
+      }
+
       add_suffix(widget) {
         this.suffixes.push(widget);
+      }
+
+      set_activatable_widget(widget) {
+        this.activatableWidget = widget;
       }
     },
     ComboRow: class ComboRow extends SignalEmitter {
@@ -494,6 +504,7 @@ globalThis.__GJS_MOCKS__ = {
       constructor(props = {}) {
         super();
         this.title = props.title ?? '';
+        this.subtitle = props.subtitle ?? '';
         this._active = Boolean(props.active ?? false);
       }
 
@@ -569,10 +580,17 @@ globalThis.__GJS_MOCKS__ = {
         super();
         Object.assign(this, props);
         this.iconName = '';
+        this.cssClasses = [];
       }
 
       set_icon_name(name) {
         this.iconName = name;
+      }
+
+      add_css_class(name) {
+        if (!this.cssClasses.includes(name)) {
+          this.cssClasses.push(name);
+        }
       }
     },
     Scale: class Scale extends SignalEmitter {

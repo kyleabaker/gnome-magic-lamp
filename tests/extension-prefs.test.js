@@ -604,7 +604,7 @@ test('GnomeMagicLampExtension: _getIcon logs wm_class instead of sensitive windo
 });
 
 test('Prefs: fillPreferencesWindow uses Adw.ComboRow, Adw.SwitchRow, Gio.Settings.bind, retains no GTK widgets, and syncs/resets cleanly (MED-06)', () => {
-  const Adw = globalThis.__GJS_MOCKS__.Adw;
+  const { Adw, Gtk } = globalThis.__GJS_MOCKS__;
   const gioSettings = createMockGioSettings({
     effect: 'sine',
     duration: 750,
@@ -656,12 +656,31 @@ test('Prefs: fillPreferencesWindow uses Adw.ComboRow, Adw.SwitchRow, Gio.Setting
   assert.equal(controls.yTilesSlider.get_value(), 40);
   assert.equal(controls.enableLoggingSwitch.get_active(), true);
 
-  // Locate Reset button from the standard Adw.ActionRow in group 3
-  const group3 = pages[0].groups[2];
-  const resetRow = group3.rows.find((r) => r.title === 'Reset to Defaults');
-  assert.ok(resetRow);
+  // Verify Diagnostics group at the bottom contains logging and reset rows
+  assert.equal(pages[0].groups.length, 3);
+  const diagnosticsGroup = pages[0].groups[2];
+  assert.equal(diagnosticsGroup.title, 'Diagnostics');
+  assert.equal(diagnosticsGroup.rows.length, 2);
+
+  const [loggingRow, resetRow] = diagnosticsGroup.rows;
+  assert.equal(loggingRow, controls.enableLoggingSwitch);
+  assert.equal(loggingRow.title, 'Enable Logging');
+  assert.equal(
+    loggingRow.subtitle,
+    'Write verbose debug logs to the GNOME Shell journal.'
+  );
+
+  assert.ok(resetRow instanceof Adw.ActionRow);
+  assert.equal(resetRow.title, 'Restore Default Configuration');
+  assert.equal(
+    resetRow.subtitle,
+    'Reset all animation, tile resolution, and logging preferences to their defaults.'
+  );
   const resetButton = resetRow.suffixes[0];
-  assert.equal(resetButton.tooltip_text, 'Reset to Defaults');
+  assert.equal(resetButton.label, 'Reset to Defaults');
+  assert.equal(resetButton.valign, Gtk.Align.CENTER);
+  assert.ok(resetButton.cssClasses.includes('destructive-action'));
+  assert.equal(resetRow.activatableWidget, resetButton);
   assert.doesNotThrow(() => {
     resetButton.emit('clicked');
   });
