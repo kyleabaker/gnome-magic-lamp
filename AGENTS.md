@@ -87,8 +87,8 @@ Before adding new code or helpers, reuse and extend the existing abstractions in
 
 ### Compositor Boundaries, Input Validation & Main-Thread Health
 
-- **Respect transition gates:** Suppress (and abort mid-flight where applicable) animations when Overview is visible, `isPrivilegedModalActive(Main, Shell.ActionMode)` is `true`, `St.Settings.get().enable_animations` is `false`, the window is not on the active workspace, or `_activeEffects.size >= MAX_CONCURRENT_EFFECTS`.
-- **Preserve modal Z-order & parent recovery:** Insert reparented actors beneath `Main.modalDialogGroup` in `Main.uiGroup`. Skip reparenting and `meta_window.unminimize()` when `_actorDestroyed` is `true`. If restoring `_originalParent` throws after removing from `Main.uiGroup`, fall back to `global.window_group` so actors are never orphaned.
+- **Respect transition gates:** Suppress (and abort mid-flight where applicable) animations when Overview is visible, `isPrivilegedModalActive(Main, Shell.ActionMode)` is `true`, `St.Settings.get().enable_animations` is `false`, `St.Settings.get().reduced_motion === St.ReducedMotion.REDUCE`, the window is not on the active workspace, `_activeEffects.size >= MAX_CONCURRENT_EFFECTS`, `actor.get_texture()` is missing, or `actor.get_size()` is non-finite / non-positive.
+- **Preserve modal Z-order & parent recovery:** Reparent animated actors into an isolated `gnome-magic-lamp-overlay` container beneath `Main.layoutManager.modalDialogGroup` (falling back to `Main.modalDialogGroup` in simplified mocks) in `Main.uiGroup`. Skip reparenting and `meta_window.unminimize()` when `_actorDestroyed` or `actor.is_destroyed()` is `true`. If restoring `_originalParent` throws after removing from the overlay/`Main.uiGroup`, fall back to `global.window_group` so actors are never orphaned.
 - **Protect the compositor main thread:**
   - Never add synchronous filesystem, network, or D-Bus calls in runtime code.
   - Do not call `Main.overview.dash._redisplay()` unconditionally on every transition; only call it when `dashBox.get_children().length === 0`.

@@ -79,7 +79,7 @@ lint: check
 	@$(call log_info,Running lint...)
 	$(NPM) run lint
 
-# Run unit and fuzz tests
+# Run unit tests
 test: lint
 	@$(call log_info,Running tests...)
 	$(NPM) test
