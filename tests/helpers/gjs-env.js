@@ -33,6 +33,7 @@ export const mockState = {
   },
   modalActorFocusStack: [],
   animationsEnabled: true,
+  reducedMotion: 0, // St.ReducedMotion.NO_PREFERENCE
   activeWorkspace: null,
   dashBox: null,
   dashRedisplay: null,
@@ -48,6 +49,7 @@ export const mockState = {
     this.actionMode = 1; // Shell.ActionMode.NORMAL
     this.modalActorFocusStack.length = 0;
     this.animationsEnabled = true;
+    this.reducedMotion = 0;
     this.activeWorkspace = null;
     this.dashBox = null;
     this.dashRedisplay = null;
@@ -213,8 +215,9 @@ export class MockActor extends SignalEmitter {
   }
 }
 
-export class MockContainer {
+export class MockContainer extends SignalEmitter {
   constructor(name = 'container') {
+    super();
     this.name = name;
     this.children = [];
     this.redrawCount = 0;
@@ -282,7 +285,9 @@ export class MockContainer {
   }
 
   destroy() {
+    if (this.destroyed) return;
     this.destroyed = true;
+    this.emit('destroy');
     for (const child of [...this.children]) {
       this.remove_child(child);
     }
@@ -402,10 +407,20 @@ globalThis.__GJS_MOCKS__ = {
       BOTTOM: 2,
       LEFT: 3,
     },
+    ReducedMotion: {
+      NO_PREFERENCE: 0,
+      REDUCE: 1,
+    },
     Settings: {
       get: () => ({
         get enable_animations() {
           return mockState.animationsEnabled;
+        },
+        get reduced_motion() {
+          return mockState.reducedMotion;
+        },
+        get reducedMotion() {
+          return mockState.reducedMotion;
         },
       }),
     },

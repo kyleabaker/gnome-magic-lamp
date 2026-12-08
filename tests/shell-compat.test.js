@@ -529,3 +529,84 @@ test('shellCompat: isPrivilegedModalActive distinguishes privileged system/lock 
     true
   );
 });
+
+test('shellCompat: completed_minimize/unminimize wrappers survive co-installed extension wrapping and degrade to passthrough on restore', () => {
+  const calls = [];
+  const shellwm = {
+    tag: 'shellwm',
+    completed_minimize(actor) {
+      calls.push(['origMin', this.tag, actor]);
+    },
+    completed_unminimize(actor) {
+      calls.push(['origUnmin', this.tag, actor]);
+    },
+  };
+  const wm = {
+    _shouldAnimateActor: () => true,
+    _shellwm: shellwm,
+  };
+
+  // 1. Magic Lamp patches first -> calls are suppressed while active
+  assert.equal(patchWindowManagerHooks(wm, false), true);
+  const mlMinWrapper = shellwm.completed_minimize;
+  const mlUnminWrapper = shellwm.completed_unminimize;
+  shellwm.completed_minimize('a1');
+  shellwm.completed_unminimize('a2');
+  assert.deepEqual(calls, []);
+
+  // Direct completion invokes original with `this === shellwm`
+  completeWindowManagerMinimize(wm, 'a1');
+  completeWindowManagerUnminimize(wm, 'a2');
+  assert.deepEqual(calls, [
+    ['origMin', 'shellwm', 'a1'],
+    ['origUnmin', 'shellwm', 'a2'],
+  ]);
+  calls.length = 0;
+
+  // 2. Another extension wraps on top of Magic Lamp's completion wrappers
+  const otherMin = (actor) => {
+    calls.push(['otherMin', actor]);
+    return mlMinWrapper(actor);
+  };
+  const otherUnmin = (actor) => {
+    calls.push(['otherUnmin', actor]);
+    return mlUnminWrapper(actor);
+  };
+  shellwm.completed_minimize = otherMin;
+  shellwm.completed_unminimize = otherUnmin;
+
+  // 3. Magic Lamp disables first: preserves other extension's wrappers & passes through to originals
+  restoreWindowManagerHooks(wm);
+  assert.equal(shellwm.completed_minimize, otherMin);
+  assert.equal(shellwm.completed_unminimize, otherUnmin);
+  assert.equal(shellwm.original_completed_minimize, null);
+  assert.equal(shellwm.original_completed_unminimize, null);
+
+  shellwm.completed_minimize('b1');
+  shellwm.completed_unminimize('b2');
+  assert.deepEqual(calls, [
+    ['otherMin', 'b1'],
+    ['origMin', 'shellwm', 'b1'],
+    ['otherUnmin', 'b2'],
+    ['origUnmin', 'shellwm', 'b2'],
+  ]);
+  calls.length = 0;
+
+  // 4. Other extension disables (restoring Magic Lamp's inactive wrappers) -> still pass-through
+  shellwm.completed_minimize = mlMinWrapper;
+  shellwm.completed_unminimize = mlUnminWrapper;
+  shellwm.completed_minimize('c1');
+  assert.deepEqual(calls, [['origMin', 'shellwm', 'c1']]);
+  calls.length = 0;
+
+  // 5. Magic Lamp re-enables on top of retained wrappers -> reuses & re-activates cleanly
+  assert.equal(patchWindowManagerHooks(wm, false), true);
+  assert.equal(shellwm.completed_minimize, mlMinWrapper);
+  shellwm.completed_minimize('d1');
+  assert.deepEqual(calls, []);
+  completeWindowManagerMinimize(wm, 'd1');
+  assert.deepEqual(calls, [['origMin', 'shellwm', 'd1']]);
+
+  restoreWindowManagerHooks(wm);
+  assert.notEqual(shellwm.completed_minimize, mlMinWrapper);
+});

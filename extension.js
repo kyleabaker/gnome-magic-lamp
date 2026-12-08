@@ -43,6 +43,7 @@ import {
   completeWindowManagerMinimize,
   completeWindowManagerUnminimize,
   findDashIconForWindow,
+  isActorOnActiveWorkspace,
   isPrivilegedModalActive,
   patchWindowManagerHooks,
   resolveMonitorForWindow,
@@ -238,17 +239,12 @@ export default class GnomeMagicLampExtension extends Extension {
       }
     );
 
-    // Optional read-only diagnostic signals for correlating workspace/size transitions
+    // Abort non-sticky effects on workspace switch so overlays do not bleed across workspaces
     try {
       this._switchWorkspaceId = global.window_manager.connect(
         'switch-workspace',
         (_wm, from, to, direction) => {
-          if (this.ENABLE_LOGGING) {
-            logger.log(
-              true,
-              `[signal] switch-workspace from=${from} to=${to} dir=${direction} activeFx=${this._activeEffects?.size ?? 0}`
-            );
-          }
+          this._onSwitchWorkspace(from, to, direction);
         }
       );
     } catch {
@@ -310,6 +306,119 @@ export default class GnomeMagicLampExtension extends Extension {
   }
 
   /**
+   * Logs workspace switch signals and aborts active non-sticky Magic Lamp effects
+   * when leaving the current workspace so overlays never bleed over the transition.
+   *
+   * @param {number} from - Source workspace index.
+   * @param {number} to - Destination workspace index.
+   * @param {number} direction - Motion direction enum value.
+   */
+  _onSwitchWorkspace(from, to, direction) {
+    if (this.ENABLE_LOGGING) {
+      logger.log(
+        true,
+        `[signal] switch-workspace from=${from} to=${to} dir=${direction} activeFx=${this._activeEffects?.size ?? 0}`
+      );
+    }
+    if (from === to || !this._activeEffects?.size) return;
+
+    for (const effect of [...this._activeEffects]) {
+      const actor = effect.get_actor?.();
+      if (actor?.meta_window?.is_on_all_workspaces?.()) continue;
+      try {
+        effect._skipMetaUnminimize = true;
+        effect.destroy('workspace-switch');
+      } catch (err) {
+        logger.error(
+          this.ENABLE_LOGGING,
+          '[switch-workspace] Effect abort failed',
+          err
+        );
+      }
+    }
+  }
+
+  /**
+   * Checks whether GNOME Shell's accessibility `reduced-motion` preference is set to `REDUCE`.
+   *
+   * @param {object | null | undefined} stSettings - `St.Settings.get()` instance.
+   * @returns {boolean} True when reduced motion is explicitly enabled.
+   */
+  _isReducedMotionEnabled(stSettings) {
+    const reduceValue = St.ReducedMotion?.REDUCE;
+    if (reduceValue === undefined) return false;
+    const settingValue =
+      stSettings?.reduced_motion ?? stSettings?.reducedMotion;
+    return settingValue === reduceValue;
+  }
+
+  /**
+   * Checks whether `actor` exposes a backing texture (when `get_texture` is available)
+   * and finite positive allocation dimensions (`width > 0 && height > 0`).
+   *
+   * @param {Meta.WindowActor} actor - Target window actor.
+   * @returns {{ hasTexture: boolean, hasValidSize: boolean }} Renderability flags.
+   */
+  _getActorRenderability(actor) {
+    const hasTexture =
+      typeof actor.get_texture === 'function'
+        ? Boolean(actor.get_texture())
+        : true;
+    let hasValidSize = true;
+    if (typeof actor.get_size === 'function') {
+      const size = actor.get_size();
+      hasValidSize =
+        Array.isArray(size) &&
+        Number.isFinite(size[0]) &&
+        Number.isFinite(size[1]) &&
+        size[0] > 0 &&
+        size[1] > 0;
+    }
+    return { hasTexture, hasValidSize };
+  }
+
+  /**
+   * Evaluates all transition suppression gates for `actor`.
+   *
+   * @param {Meta.WindowActor} actor - Target window actor.
+   * @returns {object} Evaluated flags and overall `suppressed` boolean.
+   */
+  _evaluateSuppressionFlags(actor) {
+    const onActiveWs = isActorOnActiveWorkspace(
+      actor,
+      global.workspace_manager
+    );
+    const stSettings = St.Settings?.get?.();
+    const animationsEnabled = stSettings?.enable_animations ?? true;
+    const reducedMotion = this._isReducedMotionEnabled(stSettings);
+    const overviewVisible = Boolean(Main.overview?.visible);
+    const privModal = isPrivilegedModalActive(Main, Shell.ActionMode);
+    const overCap = (this._activeEffects?.size ?? 0) >= MAX_CONCURRENT_EFFECTS;
+    const { hasTexture, hasValidSize } = this._getActorRenderability(actor);
+    const suppressed =
+      overviewVisible ||
+      privModal ||
+      !animationsEnabled ||
+      reducedMotion ||
+      !onActiveWs ||
+      overCap ||
+      !hasTexture ||
+      !hasValidSize;
+
+    return {
+      suppressed,
+      overviewVisible,
+      privModal,
+      animationsEnabled,
+      reducedMotion,
+      onActiveWs,
+      overCap,
+      hasTexture,
+      hasValidSize,
+    };
+  }
+
+  /**
    * Logs why a window transition was suppressed when diagnostic logging is active.
    *
    * @param {boolean} loggingEnabled - Whether logging is enabled.
@@ -320,24 +429,8 @@ export default class GnomeMagicLampExtension extends Extension {
     if (!loggingEnabled) return;
     logger.log(
       true,
-      `[tx#${traceId}] suppressed ov=${flags.overviewVisible} pMod=${flags.privModal} mCnt=${Main.modalCount ?? 0} mode=${Main.actionMode ?? '?'} anim=${flags.animationsEnabled} onWs=${flags.onActiveWs} cap=${flags.overCap}`
+      `[tx#${traceId}] suppressed ov=${flags.overviewVisible} pMod=${flags.privModal}(${Main.modalCount ?? 0}/${Main.actionMode ?? '?'}) anim=${flags.animationsEnabled} rm=${flags.reducedMotion} onWs=${flags.onActiveWs} cap=${flags.overCap} tex=${flags.hasTexture} sz=${flags.hasValidSize}`
     );
-  }
-
-  /**
-   * Checks whether `actor` belongs to the currently active workspace.
-   *
-   * @param {Meta.WindowActor} actor - Target window actor.
-   * @returns {boolean} True when on the active workspace (or workspace info unavailable).
-   */
-  _isActorOnActiveWorkspace(actor) {
-    const activeWs = global.workspace_manager?.get_active_workspace?.();
-    if (!activeWs || !actor.meta_window) return true;
-    if (actor.meta_window.is_on_all_workspaces?.()) return true;
-    if (typeof actor.meta_window.located_on_workspace === 'function') {
-      return Boolean(actor.meta_window.located_on_workspace(activeWs));
-    }
-    return true;
   }
 
   /**
@@ -385,27 +478,10 @@ export default class GnomeMagicLampExtension extends Extension {
       reason: `replace-by-${transitionKind}`,
     });
 
-    const onActiveWs = this._isActorOnActiveWorkspace(actor);
-    const animationsEnabled = St.Settings?.get?.()?.enable_animations ?? true;
-    const overviewVisible = Boolean(Main.overview?.visible);
-    const privModal = isPrivilegedModalActive(Main, Shell.ActionMode);
-    const overCap = (this._activeEffects?.size ?? 0) >= MAX_CONCURRENT_EFFECTS;
-
-    if (
-      overviewVisible ||
-      privModal ||
-      !animationsEnabled ||
-      !onActiveWs ||
-      overCap
-    ) {
-      this._logTransitionSuppressed(loggingEnabled, traceId, {
-        overviewVisible,
-        privModal,
-        animationsEnabled,
-        onActiveWs,
-        overCap,
-      });
-      if (showBeforeEffect && onActiveWs) actor.show?.();
+    const flags = this._evaluateSuppressionFlags(actor);
+    if (flags.suppressed) {
+      this._logTransitionSuppressed(loggingEnabled, traceId, flags);
+      if (showBeforeEffect && flags.onActiveWs) actor.show?.();
       completeFallback(Main.wm, actor, loggingEnabled, traceId);
       return;
     }

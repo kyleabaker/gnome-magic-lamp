@@ -41,6 +41,7 @@ import {
   logger,
 } from '../utils/logger.js';
 import {
+  isActorOnActiveWorkspace,
   isPrivilegedModalActive,
   resolveMonitorForWindow,
 } from '../utils/shellCompat.js';
@@ -261,6 +262,56 @@ function monitorContainsPoint(monitor, x, y, inclusive = false) {
   );
 }
 
+function isUsableMonitor(monitor) {
+  return Boolean(
+    monitor &&
+    Number.isFinite(monitor.x) &&
+    Number.isFinite(monitor.y) &&
+    Number.isFinite(monitor.width) &&
+    Number.isFinite(monitor.height) &&
+    (monitor.width > 0 || monitor.height > 0)
+  );
+}
+
+/**
+ * Computes squared Euclidean distance from `(x, y)` to the nearest point inside `monitor`.
+ *
+ * @param {{ x: number, y: number, width: number, height: number }} monitor - Monitor rectangle.
+ * @param {number} x - Global X coordinate.
+ * @param {number} y - Global Y coordinate.
+ * @returns {number} Squared distance in pixels (0 when inside or on boundary).
+ */
+function distanceSqToMonitor(monitor, x, y) {
+  const clampedX = Math.max(monitor.x, Math.min(x, monitor.x + monitor.width));
+  const clampedY = Math.max(monitor.y, Math.min(y, monitor.y + monitor.height));
+  const dx = x - clampedX;
+  const dy = y - clampedY;
+  return dx * dx + dy * dy;
+}
+
+/**
+ * Finds the closest usable monitor to `(x, y)` (used when an auto-hidden dock
+ * reports icon geometry slightly outside every monitor rectangle).
+ *
+ * @param {Array<{ x: number, y: number, width: number, height: number }>} monitors - Monitor list.
+ * @param {number} x - Global X coordinate.
+ * @param {number} y - Global Y coordinate.
+ * @returns {{ x: number, y: number, width: number, height: number } | null} Nearest monitor or `null`.
+ */
+function findNearestMonitor(monitors, x, y) {
+  let nearest = null;
+  let bestDist = Infinity;
+  for (const m of monitors) {
+    if (!isUsableMonitor(m)) continue;
+    const dist = distanceSqToMonitor(m, x, y);
+    if (dist < bestDist) {
+      bestDist = dist;
+      nearest = m;
+    }
+  }
+  return nearest;
+}
+
 /**
  * Prevent division by zero or near-zero floating-point residuals in vertex deformation.
  *
@@ -461,6 +512,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     this.iconPosition = null;
     this.toTheBorder = true;
     this._deformSide = null;
+    this._borderPrimary = null;
     this._deformGeom = {
       winPrimary: 0,
       winSizePrimary: 0,
@@ -473,6 +525,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     };
     this._originalParent = null;
     this._overlayContainer = null;
+    this._overlayDestroyId = null;
     this._isDestroying = false;
     this._isDetaching = false;
     this._completed = false;
@@ -681,7 +734,10 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
    */
   _disconnectDiagnosticActorObservers(actor) {
     if (!this._diagSignalIds?.length) return;
-    if (!this._actorDestroyed && typeof actor?.disconnect === 'function') {
+    if (
+      !this._isActorDestroyed(actor) &&
+      typeof actor?.disconnect === 'function'
+    ) {
       for (const id of this._diagSignalIds) {
         try {
           actor.disconnect(id);
@@ -813,8 +869,9 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   /**
-   * Resolves which monitor contains the explicit icon rectangle (preferring a
-   * half-open center hit, then an inclusive origin hit), falling back to `this.monitor`.
+   * Resolves which monitor hosts the explicit icon rectangle: prefers a half-open
+   * center hit, then an inclusive origin hit, then the nearest usable monitor
+   * (handling auto-hidden docks positioned just off-screen), falling back to `this.monitor`.
    *
    * @returns {{ x: number, y: number, width: number, height: number }}
    */
@@ -832,7 +889,9 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     if (match && (match.width !== 0 || match.height !== 0)) {
       return match;
     }
-    return this.monitor;
+    return (
+      findNearestMonitor(monitors, iconCenterX, iconCenterY) ?? this.monitor
+    );
   }
 
   /**
@@ -855,6 +914,60 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     ];
 
     this._determineIconSide();
+  }
+
+  /**
+   * Computes the target edge border offset in `this.monitor`'s local coordinate frame.
+   *
+   * @param {number} side - Resolved `St.Side` on `this.iconMonitor`.
+   * @returns {number | null} Primary-axis border offset relative to `this.monitor`.
+   */
+  _resolveBorderPrimary(side) {
+    switch (side) {
+      case St.Side.BOTTOM:
+        return this.iconMonitor.y + this.iconMonitor.height - this.monitor.y;
+      case St.Side.LEFT:
+        return this.iconMonitor.x - this.monitor.x;
+      case St.Side.RIGHT:
+        return this.iconMonitor.x + this.iconMonitor.width - this.monitor.x;
+      case St.Side.TOP:
+        return this.iconMonitor.y - this.monitor.y;
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * Selects the deformation adapter relative to the window's position so docks
+   * resting on an inner shared seam between monitors (or opposite an off-screen
+   * window) deform smoothly toward `borderPrimary` instead of collapsing at `k = 1`.
+   *
+   * @param {number} side - Resolved `St.Side` on `this.iconMonitor`.
+   * @param {number | null} borderPrimary - Border offset relative to `this.monitor`.
+   * @returns {Function | null} Bound-compatible side deformation method.
+   */
+  _resolveDeformSide(side, borderPrimary) {
+    if (borderPrimary === null) return null;
+    switch (side) {
+      case St.Side.LEFT:
+        return borderPrimary >= this.window.x + this.window.width
+          ? this._deformRight
+          : this._deformLeft;
+      case St.Side.RIGHT:
+        return borderPrimary <= this.window.x
+          ? this._deformLeft
+          : this._deformRight;
+      case St.Side.TOP:
+        return borderPrimary >= this.window.y + this.window.height
+          ? this._deformBottom
+          : this._deformTop;
+      case St.Side.BOTTOM:
+        return borderPrimary <= this.window.y
+          ? this._deformTop
+          : this._deformBottom;
+      default:
+        return null;
+    }
   }
 
   /**
@@ -887,48 +1000,27 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       this.iconPosition = St.Side.RIGHT;
     }
 
+    this._borderPrimary = this._resolveBorderPrimary(this.iconPosition);
+
     // Snap icon coordinate to the resolved border after final side selection
-    if (this.toTheBorder) {
-      switch (this.iconPosition) {
-        case St.Side.BOTTOM:
-          this.icon.y =
-            this.iconMonitor.y + this.iconMonitor.height - this.monitor.y;
-          this.icon.height = 0;
-          break;
-        case St.Side.LEFT:
-          this.icon.x = this.iconMonitor.x - this.monitor.x;
-          this.icon.width = 0;
-          break;
-        case St.Side.RIGHT:
-          this.icon.x =
-            this.iconMonitor.x + this.iconMonitor.width - this.monitor.x;
-          this.icon.width = 0;
-          break;
-        case St.Side.TOP:
-          this.icon.y = this.iconMonitor.y - this.monitor.y;
-          this.icon.height = 0;
-          break;
+    if (this.toTheBorder && this._borderPrimary !== null) {
+      if (
+        this.iconPosition === St.Side.LEFT ||
+        this.iconPosition === St.Side.RIGHT
+      ) {
+        this.icon.x = this._borderPrimary;
+        this.icon.width = 0;
+      } else {
+        this.icon.y = this._borderPrimary;
+        this.icon.height = 0;
       }
     }
 
-    // Cache the appropriate deformation function pointer to eliminate per-vertex branching
-    switch (this.iconPosition) {
-      case St.Side.LEFT:
-        this._deformSide = this._deformLeft;
-        break;
-      case St.Side.TOP:
-        this._deformSide = this._deformTop;
-        break;
-      case St.Side.RIGHT:
-        this._deformSide = this._deformRight;
-        break;
-      case St.Side.BOTTOM:
-        this._deformSide = this._deformBottom;
-        break;
-      default:
-        this._deformSide = null;
-        break;
-    }
+    // Cache window-relative deformation pointer (eliminates per-vertex branching & inner-seam collapse)
+    this._deformSide = this._resolveDeformSide(
+      this.iconPosition,
+      this._borderPrimary
+    );
   }
 
   /**
@@ -1014,18 +1106,60 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   /**
+   * Returns whether `actor` has already been destroyed (via our signal handler
+   * or `Meta.WindowActor.is_destroyed()` when detached before `actor::destroy`).
+   *
+   * @param {Clutter.Actor | null | undefined} actor - Window actor to check.
+   * @returns {boolean} True when the actor is destroyed.
+   */
+  _isActorDestroyed(actor) {
+    return this._actorDestroyed || Boolean(actor?.is_destroyed?.());
+  }
+
+  /**
+   * Detaches and destroys an empty leftover `gnome-magic-lamp-overlay` container
+   * encountered when recovering an actor from a previous reparent failure.
+   *
+   * @param {Clutter.Actor} staleOverlay - Previous overlay container.
+   */
+  _cleanupStaleOverlay(staleOverlay) {
+    try {
+      const remaining =
+        staleOverlay.get_children?.() ?? staleOverlay.children ?? [];
+      if (remaining.length > 0) return;
+      staleOverlay.get_parent?.()?.remove_child?.(staleOverlay);
+      staleOverlay.destroy?.();
+    } catch (e) {
+      logger.warn(
+        this.ENABLE_LOGGING,
+        `[reparent] Failed to clean up stale overlay: ${e?.message ?? e}`
+      );
+    }
+  }
+
+  /**
    * Moves `actor` into a dedicated, non-reactive `Clutter.Actor` overlay inside
    * `Main.uiGroup` below `Main.layoutManager.modalDialogGroup`. Isolating `actor`
    * as the sole child ensures stacking updates against `actor.get_parent()` (such as
    * `parent.set_child_below_sibling(actor, null)`) cannot lower the window behind
    * `global.window_group` and the desktop wallpaper.
    *
+   * If `actor` was left inside a stale `gnome-magic-lamp-overlay` from an earlier
+   * teardown failure, normalizes `_originalParent` back to `global.window_group`
+   * and cleans up the orphaned container.
+   *
    * @param {Clutter.Actor} actor - Animated window actor.
    * @returns {string} Diagnostic reparent mode label.
    */
   _reparentToOverlay(actor) {
-    if (!this._originalParent || !Main.uiGroup) return 'none';
-    if (this._originalParent === Main.uiGroup) return 'already-uiGroup';
+    const currentParent = this._originalParent;
+    if (!currentParent || !Main.uiGroup) return 'none';
+    if (currentParent === Main.uiGroup) return 'already-uiGroup';
+
+    const isStaleOverlay = currentParent.name === OVERLAY_CONTAINER_NAME;
+    if (isStaleOverlay) {
+      this._originalParent = global.window_group ?? null;
+    }
 
     const overlay = new Clutter.Actor({
       name: OVERLAY_CONTAINER_NAME,
@@ -1036,31 +1170,54 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     });
     const mode = this._attachOverlayToUiGroup(overlay);
     this._overlayContainer = overlay;
+    this._overlayDestroyId =
+      overlay.connect?.('destroy', () => {
+        this._overlayDestroyId = null;
+        this._overlayContainer = null;
+        if (!this._isDestroying) {
+          this.destroy('overlay-destroy');
+        }
+      }) ?? null;
 
     try {
-      this._originalParent.remove_child(actor);
+      currentParent.remove_child(actor);
       overlay.add_child(actor);
     } catch (err) {
-      this._rescueDetachedActor(actor, this._originalParent);
-      this._destroyOverlayContainer();
+      this._rescueDetachedActor(actor, this._originalParent ?? currentParent);
+      this._originalParent = null;
+      this._destroyOverlayContainer(actor);
       throw err;
     }
 
+    if (isStaleOverlay) {
+      this._cleanupStaleOverlay(currentParent);
+      return `${mode}-recovered`;
+    }
     return mode;
   }
 
   /**
    * Detaches and destroys the per-effect overlay container when it holds no live
    * window actors, preventing leaked `Clutter.Actor` instances in `Main.uiGroup`.
+   *
+   * @param {Clutter.Actor | null} [actor=null] - Actor associated with this effect.
    */
-  _destroyOverlayContainer() {
+  _destroyOverlayContainer(actor = null) {
     const overlay = this._overlayContainer;
+    const overlayDestroyId = this._overlayDestroyId;
     this._overlayContainer = null;
+    this._overlayDestroyId = null;
     if (!overlay) return;
 
     try {
+      if (overlayDestroyId && typeof overlay.disconnect === 'function') {
+        overlay.disconnect(overlayDestroyId);
+      }
+      const isDestroyed = this._isActorDestroyed(actor);
       const children = overlay.get_children?.() ?? overlay.children ?? [];
-      const hasLiveChild = !this._actorDestroyed && children.length > 0;
+      const hasLiveChild = children.some(
+        (child) => child !== actor || !isDestroyed
+      );
       if (hasLiveChild) return;
 
       overlay.get_parent?.()?.remove_child?.(overlay);
@@ -1087,7 +1244,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
 
     try {
       if (
-        this._actorDestroyed ||
+        this._isActorDestroyed(actor) ||
         !originalParent ||
         originalParent === Main.uiGroup
       ) {
@@ -1120,7 +1277,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
         );
       }
     } finally {
-      this._destroyOverlayContainer();
+      this._destroyOverlayContainer(actor);
     }
   }
 
@@ -1201,6 +1358,10 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     this._stopTimeline();
 
     if (actor) {
+      if (this._isActorDestroyed(actor)) {
+        this._actorDestroyed = true;
+        this._skipMetaUnminimize = true;
+      }
       this._disconnectDiagnosticActorObservers(actor);
       if (this._actorDestroyId && !this._actorDestroyed) {
         actor.disconnect?.(this._actorDestroyId);
@@ -1219,11 +1380,12 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       }
     }
 
-    this._destroyOverlayContainer();
+    this._destroyOverlayContainer(actor);
     this._diagSignalIds = [];
     this._diagTimelineSignalIds = [];
     this._rawIcon = null;
     this._originalParent = null;
+    this._borderPrimary = null;
     this.settingsData = null;
     this.monitor = null;
     this.iconMonitor = null;
@@ -1286,12 +1448,18 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
    */
   // eslint-disable-next-line no-unused-vars
   on_tick_elapsed(timer, _msecs) {
+    const currentActor = this.get_actor?.() ?? this.actor;
     if (Main.overview?.visible) {
       this.destroy('overview-visible');
       return;
     }
     if (isPrivilegedModalActive(Main, Shell.ActionMode)) {
       this.destroy('privileged-modal');
+      return;
+    }
+    if (!isActorOnActiveWorkspace(currentActor, global.workspace_manager)) {
+      this._skipMetaUnminimize = true;
+      this.destroy('inactive-workspace');
       return;
     }
 
@@ -1303,7 +1471,6 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     }
     this._diagLastProgress = this.progress;
 
-    const currentActor = this.get_actor?.() ?? this.actor;
     if (
       this.ENABLE_LOGGING &&
       (this._diagFrames === 1 || (!this._diagMidLogged && this.progress >= 0.5))
@@ -1434,7 +1601,9 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     const [outX, outY] = deformNearEdge(
       v.tx,
       v.ty,
-      this._fillHorizontalGeom(this.iconMonitor.x - this.monitor.x),
+      this._fillHorizontalGeom(
+        this._borderPrimary ?? this.iconMonitor.x - this.monitor.x
+      ),
       this.k,
       this.j,
       this.EFFECT
@@ -1454,7 +1623,9 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     const [outY, outX] = deformNearEdge(
       v.ty,
       v.tx,
-      this._fillVerticalGeom(this.iconMonitor.y - this.monitor.y),
+      this._fillVerticalGeom(
+        this._borderPrimary ?? this.iconMonitor.y - this.monitor.y
+      ),
       this.k,
       this.j,
       this.EFFECT
@@ -1475,7 +1646,8 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       v.tx,
       v.ty,
       this._fillHorizontalGeom(
-        this.iconMonitor.x + this.iconMonitor.width - this.monitor.x
+        this._borderPrimary ??
+          this.iconMonitor.x + this.iconMonitor.width - this.monitor.x
       ),
       this.k,
       this.j,
@@ -1497,7 +1669,8 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       v.ty,
       v.tx,
       this._fillVerticalGeom(
-        this.iconMonitor.y + this.iconMonitor.height - this.monitor.y
+        this._borderPrimary ??
+          this.iconMonitor.y + this.iconMonitor.height - this.monitor.y
       ),
       this.k,
       this.j,

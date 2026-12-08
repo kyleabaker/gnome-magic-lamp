@@ -735,3 +735,143 @@ test('Prefs: fillPreferencesWindow uses Adw.ComboRow, Adw.SwitchRow, Gio.Setting
     'default'
   );
 });
+
+test('GnomeMagicLampExtension: switch-workspace aborts non-sticky active effects while keeping sticky ones', () => {
+  mockState.reset();
+  let completedMin = 0;
+  let completedUnmin = 0;
+  let stickyUnminCalls = 0;
+  let normalUnminCalls = 0;
+
+  MainMock.wm._shouldAnimateActor = () => true;
+  MainMock.wm._shellwm.completed_minimize = () => {
+    completedMin++;
+  };
+  MainMock.wm._shellwm.completed_unminimize = () => {
+    completedUnmin++;
+  };
+
+  const ext = new GnomeMagicLampExtension(createMockGioSettings());
+  ext.enable();
+
+  const windowGroup = globalThis.global.window_group;
+  const normalActor = new MockActor({
+    parent: windowGroup,
+    metaWindow: {
+      get_monitor: () => 0,
+      get_icon_geometry: () => [false, null],
+      is_on_all_workspaces: () => false,
+      minimized: true,
+      unminimize: () => {
+        normalUnminCalls++;
+      },
+    },
+  });
+  const stickyActor = new MockActor({
+    parent: windowGroup,
+    metaWindow: {
+      get_monitor: () => 0,
+      get_icon_geometry: () => [false, null],
+      is_on_all_workspaces: () => true,
+      minimized: false,
+      unminimize: () => {
+        stickyUnminCalls++;
+      },
+    },
+  });
+  windowGroup.add_child(normalActor);
+  windowGroup.add_child(stickyActor);
+
+  globalThis.global.window_manager.emit('unminimize', normalActor);
+  globalThis.global.window_manager.emit('minimize', stickyActor);
+  assert.ok(normalActor.get_effect('unminimize-magic-lamp-effect'));
+  assert.ok(stickyActor.get_effect('minimize-magic-lamp-effect'));
+
+  // Same-workspace signal does not abort active effects
+  globalThis.global.window_manager.emit('switch-workspace', 0, 0, 0);
+  assert.ok(normalActor.get_effect('unminimize-magic-lamp-effect'));
+  assert.ok(stickyActor.get_effect('minimize-magic-lamp-effect'));
+
+  // Switching workspaces aborts non-sticky effect (without meta_window.unminimize) & keeps sticky effect
+  globalThis.global.window_manager.emit('switch-workspace', 0, 1, -4);
+  assert.equal(normalActor.get_effect('unminimize-magic-lamp-effect'), null);
+  assert.equal(normalActor.get_parent(), windowGroup);
+  assert.equal(normalUnminCalls, 0);
+  assert.equal(completedUnmin, 1);
+  assert.ok(stickyActor.get_effect('minimize-magic-lamp-effect'));
+  assert.equal(completedMin, 0);
+
+  ext.disable();
+  assert.equal(completedMin, 1);
+  assert.equal(stickyUnminCalls, 0);
+});
+
+test('GnomeMagicLampExtension: suppresses animations under reduced-motion, missing texture, or zero/invalid size', () => {
+  mockState.reset();
+  let completedMin = 0;
+  let completedUnmin = 0;
+
+  MainMock.wm._shouldAnimateActor = () => true;
+  MainMock.wm._shellwm.completed_minimize = () => {
+    completedMin++;
+  };
+  MainMock.wm._shellwm.completed_unminimize = () => {
+    completedUnmin++;
+  };
+
+  const ext = new GnomeMagicLampExtension(createMockGioSettings());
+  ext.enable();
+
+  const windowGroup = globalThis.global.window_group;
+  const makeActor = (overrides = {}) => {
+    const actor = new MockActor({
+      parent: windowGroup,
+      metaWindow: {
+        get_monitor: () => 0,
+        get_icon_geometry: () => [false, null],
+      },
+      ...overrides,
+    });
+    windowGroup.add_child(actor);
+    return actor;
+  };
+
+  // 1. St.ReducedMotion.REDUCE suppresses animation and completes immediately
+  mockState.reducedMotion = globalThis.__GJS_MOCKS__.St.ReducedMotion.REDUCE;
+  const rmActor = makeActor();
+  rmActor.visible = false;
+  globalThis.global.window_manager.emit('unminimize', rmActor);
+  assert.equal(rmActor.get_effect('unminimize-magic-lamp-effect'), null);
+  assert.equal(rmActor.visible, true);
+  assert.equal(completedUnmin, 1);
+  mockState.reducedMotion =
+    globalThis.__GJS_MOCKS__.St.ReducedMotion.NO_PREFERENCE;
+
+  // 2. Null get_texture() suppresses animation and completes immediately
+  const noTexActor = makeActor();
+  noTexActor.get_texture = () => null;
+  globalThis.global.window_manager.emit('minimize', noTexActor);
+  assert.equal(noTexActor.get_effect('minimize-magic-lamp-effect'), null);
+  assert.equal(completedMin, 1);
+
+  // 3. Zero width/height or non-array get_size() suppresses animation
+  const zeroSizeActor = makeActor({ width: 0, height: 600 });
+  globalThis.global.window_manager.emit('minimize', zeroSizeActor);
+  assert.equal(zeroSizeActor.get_effect('minimize-magic-lamp-effect'), null);
+  assert.equal(completedMin, 2);
+
+  const badSizeActor = makeActor();
+  badSizeActor.get_size = () => ({ bad: true });
+  globalThis.global.window_manager.emit('minimize', badSizeActor);
+  assert.equal(badSizeActor.get_effect('minimize-magic-lamp-effect'), null);
+  assert.equal(completedMin, 3);
+
+  // 4. Valid texture & size animates normally
+  const okActor = makeActor();
+  okActor.get_texture = () => ({});
+  globalThis.global.window_manager.emit('minimize', okActor);
+  assert.ok(okActor.get_effect('minimize-magic-lamp-effect'));
+
+  ext.disable();
+  assert.equal(completedMin, 4);
+});
