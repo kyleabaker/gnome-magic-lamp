@@ -91,6 +91,98 @@ const COMPLETION_METHODS = Object.freeze([
 ]);
 
 /**
+ * Wraps a single `Shell.WM` completion hook (`completed_minimize` or
+ * `completed_unminimize`) with a coexistence-safe `_active` flag and lexical
+ * pass-through to the original function so co-installed extensions retain a
+ * working delegate if Magic Lamp disables first.
+ *
+ * @param {object} shellwm - `Main.wm._shellwm` instance.
+ * @param {'completed_minimize' | 'completed_unminimize'} method - Method name to wrap.
+ * @param {() => boolean} checkLogging - Live logging predicate.
+ */
+function patchCompletionMethod(shellwm, method, checkLogging) {
+  const origKey = `original_${method}`;
+  const wrapperKey = `_magicLamp_${method}_wrapper`;
+  const current = shellwm[method];
+
+  if (current?._isMagicLampNoop) {
+    current._active = true;
+    current._checkLogging = checkLogging;
+    shellwm[wrapperKey] = current;
+    if (!shellwm[origKey] && typeof current._origMethod === 'function') {
+      shellwm[origKey] = current._origMethod;
+    }
+    return;
+  }
+
+  const origMethod = current;
+  if (!shellwm[origKey]) {
+    shellwm[origKey] = origMethod;
+  }
+  const wrapper = (actor) => {
+    if (!wrapper._active) {
+      return origMethod.call(shellwm, actor);
+    }
+    if (wrapper._checkLogging?.()) {
+      logger.log(true, `[wm] noop ${method} win=${formatWindowTag(actor)}`);
+    }
+    return undefined;
+  };
+  wrapper._isMagicLampNoop = true;
+  wrapper._active = true;
+  wrapper._checkLogging = checkLogging;
+  wrapper._origMethod = origMethod;
+  shellwm[wrapperKey] = wrapper;
+  shellwm[method] = wrapper;
+}
+
+/**
+ * Deactivates and restores a single wrapped `Shell.WM` completion hook without
+ * clobbering another extension's outer wrapper.
+ *
+ * @param {object} shellwm - `Main.wm._shellwm` instance.
+ * @param {'completed_minimize' | 'completed_unminimize'} method - Method name to restore.
+ */
+function restoreCompletionMethod(shellwm, method) {
+  const origKey = `original_${method}`;
+  const wrapperKey = `_magicLamp_${method}_wrapper`;
+
+  if (shellwm[wrapperKey]) {
+    shellwm[wrapperKey]._active = false;
+    shellwm[wrapperKey]._checkLogging = null;
+    shellwm[wrapperKey] = null;
+  }
+
+  if (typeof shellwm[origKey] === 'function') {
+    if (shellwm[method]?._isMagicLampNoop) {
+      shellwm[method]._active = false;
+      shellwm[method]._checkLogging = null;
+      shellwm[method] = shellwm[origKey];
+    }
+    shellwm[origKey] = null;
+  }
+}
+
+/**
+ * Checks whether `actor` belongs to the currently active workspace (or is sticky).
+ * Returns `true` when workspace state or `meta_window` is unavailable.
+ *
+ * @param {object | null | undefined} actor - Window actor.
+ * @param {object | null | undefined} workspaceManager - `global.workspace_manager`.
+ * @returns {boolean} True when `actor` should be considered on the active workspace.
+ */
+export function isActorOnActiveWorkspace(actor, workspaceManager) {
+  const activeWs = workspaceManager?.get_active_workspace?.();
+  const metaWindow = actor?.meta_window;
+  if (!activeWs || !metaWindow) return true;
+  if (metaWindow.is_on_all_workspaces?.()) return true;
+  if (typeof metaWindow.located_on_workspace === 'function') {
+    return Boolean(metaWindow.located_on_workspace(activeWs));
+  }
+  return true;
+}
+
+/**
  * Patches private GNOME Shell window manager animation hooks atomically to suppress
  * stock minimize/unminimize animations while the Magic Lamp effect runs.
  * Only patches when all required hooks exist as functions on the target objects.
@@ -173,18 +265,7 @@ export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
   }
 
   for (const method of COMPLETION_METHODS) {
-    const origKey = `original_${method}`;
-    if (!shellwm[origKey]) {
-      shellwm[origKey] = shellwm[method];
-    }
-    const noop = (actor) => {
-      if (noop._checkLogging?.()) {
-        logger.log(true, `[wm] noop ${method} win=${formatWindowTag(actor)}`);
-      }
-    };
-    noop._isMagicLampNoop = true;
-    noop._checkLogging = checkLogging;
-    shellwm[method] = noop;
+    patchCompletionMethod(shellwm, method, checkLogging);
   }
 
   if (checkLogging()) {
@@ -227,14 +308,7 @@ export function restoreWindowManagerHooks(wm) {
   if (!shellwm) return;
 
   for (const method of COMPLETION_METHODS) {
-    if (shellwm[method]?._isMagicLampNoop) {
-      shellwm[method]._checkLogging = null;
-    }
-    const origKey = `original_${method}`;
-    if (typeof shellwm[origKey] === 'function') {
-      shellwm[method] = shellwm[origKey];
-      shellwm[origKey] = null;
-    }
+    restoreCompletionMethod(shellwm, method);
   }
 }
 
@@ -283,9 +357,9 @@ export function completeWindowManagerTransition(
   }
 
   if (hasOrig) {
-    shellwm[origKey](actor);
+    shellwm[origKey].call(shellwm, actor);
   } else if (hasMethod) {
-    shellwm[methodName](actor);
+    shellwm[methodName].call(shellwm, actor);
   }
 }
 
