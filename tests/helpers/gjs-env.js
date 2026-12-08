@@ -56,7 +56,7 @@ export const mockState = {
     this.layoutDirection = 1;
     this.monitorScale = 1;
     MainMock.uiGroup.children = [];
-    MainMock.uiGroup.add_child(MainMock.modalDialogGroup);
+    MainMock.uiGroup.add_child(MainMock.layoutManager.modalDialogGroup);
     globalThis.global.window_group.children = [];
   },
 };
@@ -219,10 +219,15 @@ export class MockContainer {
     this.children = [];
     this.redrawCount = 0;
     this._parent = null;
+    this.destroyed = false;
   }
 
   get_parent() {
     return this._parent;
+  }
+
+  get_children() {
+    return this.children;
   }
 
   add_child(actor) {
@@ -246,6 +251,22 @@ export class MockContainer {
     actor._parent = this;
   }
 
+  set_child_below_sibling(actor, sibling) {
+    const existingIdx = this.children.indexOf(actor);
+    if (existingIdx < 0) return;
+    this.children.splice(existingIdx, 1);
+    if (sibling === null || sibling === undefined) {
+      this.children.unshift(actor);
+      return;
+    }
+    const siblingIdx = this.children.indexOf(sibling);
+    if (siblingIdx >= 0) {
+      this.children.splice(siblingIdx, 0, actor);
+    } else {
+      this.children.unshift(actor);
+    }
+  }
+
   remove_child(actor) {
     const idx = this.children.indexOf(actor);
     if (idx >= 0) {
@@ -259,6 +280,29 @@ export class MockContainer {
   queue_redraw() {
     this.redrawCount++;
   }
+
+  destroy() {
+    this.destroyed = true;
+    for (const child of [...this.children]) {
+      this.remove_child(child);
+    }
+  }
+}
+
+export class MockClutterActor extends MockContainer {
+  constructor({
+    name = 'actor',
+    reactive = false,
+    clip_to_allocation = false,
+    x = 0,
+    y = 0,
+  } = {}) {
+    super(name);
+    this.reactive = reactive;
+    this.clip_to_allocation = clip_to_allocation;
+    this.x = x;
+    this.y = y;
+  }
 }
 
 const uiGroup = new MockContainer('uiGroup');
@@ -267,7 +311,6 @@ uiGroup.add_child(modalDialogGroup);
 
 export const MainMock = {
   uiGroup,
-  modalDialogGroup,
   get modalCount() {
     return mockState.modalCount;
   },
@@ -276,6 +319,10 @@ export const MainMock = {
   },
   modalActorFocusStack: mockState.modalActorFocusStack,
   layoutManager: new (class extends SignalEmitter {
+    get modalDialogGroup() {
+      return modalDialogGroup;
+    }
+
     get monitors() {
       return mockState.monitors;
     }
@@ -339,6 +386,7 @@ globalThis.__GJS_MOCKS__ = {
     },
   },
   Clutter: {
+    Actor: MockClutterActor,
     DeformEffect: MockDeformEffect,
     Timeline: MockTimeline,
     TextDirection: {
@@ -681,7 +729,7 @@ const MODULE_MAP = {
   'gi://Adw': 'export default globalThis.__GJS_MOCKS__.Adw;',
   'gi://Gtk': 'export default globalThis.__GJS_MOCKS__.Gtk;',
   'resource:///org/gnome/shell/ui/main.js':
-    'export const uiGroup = globalThis.__GJS_MOCKS__.Main.uiGroup; export const modalDialogGroup = globalThis.__GJS_MOCKS__.Main.modalDialogGroup; export const layoutManager = globalThis.__GJS_MOCKS__.Main.layoutManager; export const overview = globalThis.__GJS_MOCKS__.Main.overview; export const wm = globalThis.__GJS_MOCKS__.Main.wm; export const modalActorFocusStack = globalThis.__GJS_MOCKS__.Main.modalActorFocusStack; export let modalCount = 0; export let actionMode = 1; globalThis.__GJS_MOCKS__._setModalCount = (v) => { modalCount = v; }; globalThis.__GJS_MOCKS__._setActionMode = (v) => { actionMode = v; };',
+    'export const uiGroup = globalThis.__GJS_MOCKS__.Main.uiGroup; export const layoutManager = globalThis.__GJS_MOCKS__.Main.layoutManager; export const overview = globalThis.__GJS_MOCKS__.Main.overview; export const wm = globalThis.__GJS_MOCKS__.Main.wm; export const modalActorFocusStack = globalThis.__GJS_MOCKS__.Main.modalActorFocusStack; export let modalCount = 0; export let actionMode = 1; globalThis.__GJS_MOCKS__._setModalCount = (v) => { modalCount = v; }; globalThis.__GJS_MOCKS__._setActionMode = (v) => { actionMode = v; };',
   'resource:///org/gnome/shell/extensions/extension.js':
     'export const Extension = globalThis.__GJS_MOCKS__.Extension;',
   'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js':

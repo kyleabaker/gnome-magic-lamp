@@ -263,9 +263,13 @@ test('AbstractCommonMagicLampEffect: multi-monitor & HiDPI icon side detection a
   mon1EdgeEffect.destroy();
 });
 
-test('AbstractCommonMagicLampEffect: re-parents actor below Main.modalDialogGroup and restores original parent on destroy (CRIT-01, MED-01)', () => {
+test('AbstractCommonMagicLampEffect: isolates actor in overlay below Main.layoutManager.modalDialogGroup and resists restacking (CRIT-01, MED-01)', () => {
   mockState.reset();
-  const windowGroup = new MockContainer('window_group');
+  const windowGroup = globalThis.global.window_group;
+  MainMock.uiGroup.insert_child_below(
+    windowGroup,
+    MainMock.layoutManager.modalDialogGroup
+  );
   const actor = new MockActor({
     x: 100,
     y: 100,
@@ -285,17 +289,44 @@ test('AbstractCommonMagicLampEffect: re-parents actor below Main.modalDialogGrou
   assert.equal(effect.getIcon, undefined);
 
   actor.add_effect_with_name('minimize', effect);
-  assert.equal(actor.get_parent(), MainMock.uiGroup);
+  const overlay = actor.get_parent();
+  assert.notEqual(overlay, MainMock.uiGroup);
+  assert.equal(overlay.name, 'gnome-magic-lamp-overlay');
+  assert.equal(overlay.reactive, false);
+  assert.equal(overlay.clip_to_allocation, false);
+  assert.equal(overlay.x, 0);
+  assert.equal(overlay.y, 0);
+  assert.equal(overlay.get_parent(), MainMock.uiGroup);
   assert.ok(
-    MainMock.uiGroup.children.indexOf(actor) <
-      MainMock.uiGroup.children.indexOf(MainMock.modalDialogGroup),
-    'Reparented window actor must be stacked below Main.modalDialogGroup'
+    MainMock.uiGroup.children.indexOf(overlay) >
+      MainMock.uiGroup.children.indexOf(windowGroup),
+    'Overlay container must stay above global.window_group'
+  );
+  assert.ok(
+    MainMock.uiGroup.children.indexOf(overlay) <
+      MainMock.uiGroup.children.indexOf(
+        MainMock.layoutManager.modalDialogGroup
+      ),
+    'Overlay container must be stacked below Main.layoutManager.modalDialogGroup'
+  );
+
+  // Simulate Mutter/extension restacking actor to the bottom of its parent:
+  // must stay trapped inside the overlay above global.window_group (not uiGroup index 0)
+  actor.get_parent().set_child_below_sibling(actor, null);
+  assert.equal(actor.get_parent(), overlay);
+  assert.ok(
+    MainMock.uiGroup.children.indexOf(overlay) >
+      MainMock.uiGroup.children.indexOf(windowGroup),
+    'Lowering actor inside its parent must not drop it below global.window_group'
   );
 
   // Trigger timeline completion
   effect.timerId.emit('completed');
   assert.equal(actor.get_parent(), windowGroup);
   assert.equal(actor.get_effect('minimize'), null);
+  assert.equal(overlay.get_parent(), null);
+  assert.equal(overlay.destroyed, true);
+  assert.equal(effect._overlayContainer, null);
   // MED-01: External references released on destroy
   assert.equal(effect.settingsData, null);
   assert.equal(effect.monitor, null);
@@ -323,10 +354,13 @@ test('AbstractCommonMagicLampEffect: handles actor destroy signal and rescues or
 
   const unminEffect = new MagicLampUnminimizeEffect();
   actor1.add_effect_with_name('unminimize', unminEffect);
+  const overlay1 = actor1.get_parent();
   actor1.emit('destroy');
   assert.equal(unminEffect._isDestroying, true);
   assert.equal(metaUnminimizeCalls, 0);
   assert.equal(parent1.children.includes(actor1), false);
+  assert.equal(overlay1.get_parent(), null);
+  assert.equal(overlay1.destroyed, true);
 
   // Case 2: _originalParent.add_child throws on restore -> falls back to global.window_group
   const throwingParent = new MockContainer('disposed_group');
@@ -338,12 +372,34 @@ test('AbstractCommonMagicLampEffect: handles actor destroy signal and rescues or
 
   const minEffect = new MagicLampMinimizeEffect();
   actor2.add_effect_with_name('minimize', minEffect);
+  const overlay2 = actor2.get_parent();
   throwingParent.add_child = () => {
     throw new Error('Original parent disposed');
   };
 
   assert.doesNotThrow(() => minEffect.destroy());
   assert.equal(actor2.get_parent(), globalThis.global.window_group);
+  assert.equal(overlay2.get_parent(), null);
+  assert.equal(overlay2.destroyed, true);
+
+  // Case 3: overlay.remove_child throws -> must NOT destroy live actor via overlay.destroy()
+  const stableParent = new MockContainer('window_group');
+  const actor3 = new MockActor({
+    parent: stableParent,
+    metaWindow: { get_monitor: () => 0 },
+  });
+  stableParent.add_child(actor3);
+
+  const minEffect3 = new MagicLampMinimizeEffect();
+  actor3.add_effect_with_name('minimize', minEffect3);
+  const overlay3 = actor3.get_parent();
+  overlay3.remove_child = () => {
+    throw new Error('Simulated remove failure');
+  };
+
+  assert.doesNotThrow(() => minEffect3.destroy());
+  assert.equal(overlay3.destroyed, false);
+  assert.equal(actor3.get_parent(), overlay3);
 });
 
 test('AbstractCommonMagicLampEffect: external detachment via vfunc_set_actor(null) does not re-enter remove_effect', () => {
