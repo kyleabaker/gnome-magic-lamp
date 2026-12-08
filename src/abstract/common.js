@@ -50,6 +50,18 @@ const ICON_EDGE_EPSILON = 40;
 const DURATION_SCALE_MIN = 0.75;
 const DURATION_SCALE_MAX = 1.5;
 const MAX_DIAG_SIGNAL_LOGS = 20;
+const OVERLAY_CONTAINER_NAME = 'gnome-magic-lamp-overlay';
+
+/**
+ * Resolves GNOME Shell's `modalDialogGroup` container under `Main.uiGroup`.
+ * GNOME Shell exposes it on `Main.layoutManager.modalDialogGroup` (falling back
+ * to `Main.modalDialogGroup` for simplified test mocks).
+ *
+ * @returns {object | null} Modal dialog group actor, or `null` when unavailable.
+ */
+function resolveModalDialogGroup() {
+  return Main.layoutManager?.modalDialogGroup ?? Main.modalDialogGroup ?? null;
+}
 
 /**
  * Formats a numeric value compactly for diagnostic logs.
@@ -106,7 +118,8 @@ function describeActor(node) {
   if (node === Main.uiGroup) return 'uiGroup';
   if (node === global.window_group) return 'window_group';
   if (node === global.top_window_group) return 'top_window_group';
-  if (node === Main.layoutManager?.modalDialogGroup) return 'modalDialogGroup';
+  if (node === resolveModalDialogGroup()) return 'modalDialogGroup';
+  if (node.name === OVERLAY_CONTAINER_NAME) return 'ml-overlay';
   if (node.meta_window) return `win(${formatWindowTag(node)})`;
   return (
     node.name ||
@@ -459,6 +472,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       borderPrimary: 0,
     };
     this._originalParent = null;
+    this._overlayContainer = null;
     this._isDestroying = false;
     this._isDetaching = false;
     this._completed = false;
@@ -681,8 +695,8 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
 
   /**
    * Clutter lifecycle hook invoked when the effect is attached to or detached from an actor.
-   * Captures monitor/window geometry, reparents the actor below `Main.modalDialogGroup`,
-   * and starts the frame-clock-driven `Clutter.Timeline`.
+   * Captures monitor/window geometry, reparents the actor into an isolated overlay below
+   * `Main.layoutManager.modalDialogGroup`, and starts the frame-clock-driven `Clutter.Timeline`.
    *
    * @param {Clutter.Actor | null} actor - Target window actor, or `null` when detaching.
    */
@@ -720,7 +734,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     this._initializeIconPosition();
     this.set_n_tiles(this.X_TILES, this.Y_TILES);
 
-    // Re-parent to Main.uiGroup below modalDialogGroup to avoid obscuring system modals
+    // Re-parent into an isolated overlay inside Main.uiGroup below modalDialogGroup
     this._originalParent = actor.get_parent();
     const origParentName = this.ENABLE_LOGGING
       ? describeActor(this._originalParent)
@@ -728,26 +742,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     const origOrder = this.ENABLE_LOGGING
       ? describeChildOrder(actor, this._originalParent)
       : null;
-    let reparentMode = 'none';
-    if (
-      this._originalParent &&
-      Main.uiGroup &&
-      this._originalParent !== Main.uiGroup
-    ) {
-      this._originalParent.remove_child(actor);
-      if (
-        Main.modalDialogGroup?.get_parent?.() === Main.uiGroup &&
-        typeof Main.uiGroup.insert_child_below === 'function'
-      ) {
-        Main.uiGroup.insert_child_below(actor, Main.modalDialogGroup);
-        reparentMode = 'below-modal';
-      } else {
-        Main.uiGroup.add_child(actor);
-        reparentMode = 'uiGroup-top';
-      }
-    } else if (this._originalParent === Main.uiGroup) {
-      reparentMode = 'already-uiGroup';
-    }
+    const reparentMode = this._reparentToOverlay(actor);
 
     // Scale factor helps avoid crazy-fast durations for small windows and slow for big ones for a more consistent perception.
     const windowArea = Math.max(0, this.window.width * this.window.height);
@@ -807,7 +802,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       );
       logger.log(
         true,
-        `${pfx}init-actor par=${origParentName}(${origOrder?.pos})->${describeActor(newParent)}(${newOrder.pos}) mode=${reparentMode} above=${newOrder.above} vis=${actor.visible} pvis=${actor.get_paint_visibility?.() ?? '?'} map=${actor.is_mapped?.() ?? '?'} op=${op} sc=${describeScale(actor)}`
+        `${pfx}init-actor par=${origParentName}(${origOrder?.pos})->${describeActor(newParent)}(${newOrder.pos}) ov=${this._describeOverlayOrder()} mode=${reparentMode} above=${newOrder.above} vis=${actor.visible} pvis=${actor.get_paint_visibility?.() ?? '?'} map=${actor.is_mapped?.() ?? '?'} op=${op} sc=${describeScale(actor)}`
       );
       logger.log(
         true,
@@ -968,47 +963,164 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   /**
-   * Restores `actor` from `Main.uiGroup` back to its original parent container,
-   * falling back to `global.window_group` if reparenting throws.
+   * Formats the isolated overlay container's index inside its parent (`Main.uiGroup`).
+   *
+   * @returns {string} Position string (`idx/len`) or `'-'` when no overlay exists.
+   */
+  _describeOverlayOrder() {
+    if (!this._overlayContainer) return '-';
+    return describeChildOrder(
+      this._overlayContainer,
+      this._overlayContainer.get_parent?.()
+    ).pos;
+  }
+
+  /**
+   * Inserts `overlay` into `Main.uiGroup` beneath `Main.layoutManager.modalDialogGroup`
+   * when available, falling back to `Main.uiGroup.add_child`.
+   *
+   * @param {Clutter.Actor} overlay - Isolated overlay container.
+   * @returns {string} Diagnostic reparent mode label.
+   */
+  _attachOverlayToUiGroup(overlay) {
+    const modalGroup = resolveModalDialogGroup();
+    if (
+      modalGroup?.get_parent?.() === Main.uiGroup &&
+      typeof Main.uiGroup.insert_child_below === 'function'
+    ) {
+      Main.uiGroup.insert_child_below(overlay, modalGroup);
+      return 'overlay-below-modal';
+    }
+    Main.uiGroup.add_child(overlay);
+    return 'overlay-top';
+  }
+
+  /**
+   * Re-attaches a detached `actor` to `preferredParent` or falls back to `global.window_group`.
+   *
+   * @param {Clutter.Actor} actor - Potentially orphaned window actor.
+   * @param {object | null} preferredParent - Original parent container.
+   */
+  _rescueDetachedActor(actor, preferredParent) {
+    if (actor.get_parent?.()) return;
+    try {
+      preferredParent?.add_child?.(actor);
+    } catch {
+      global.window_group?.add_child?.(actor);
+    }
+    if (!actor.get_parent?.()) {
+      global.window_group?.add_child?.(actor);
+    }
+  }
+
+  /**
+   * Moves `actor` into a dedicated, non-reactive `Clutter.Actor` overlay inside
+   * `Main.uiGroup` below `Main.layoutManager.modalDialogGroup`. Isolating `actor`
+   * as the sole child ensures stacking updates against `actor.get_parent()` (such as
+   * `parent.set_child_below_sibling(actor, null)`) cannot lower the window behind
+   * `global.window_group` and the desktop wallpaper.
+   *
+   * @param {Clutter.Actor} actor - Animated window actor.
+   * @returns {string} Diagnostic reparent mode label.
+   */
+  _reparentToOverlay(actor) {
+    if (!this._originalParent || !Main.uiGroup) return 'none';
+    if (this._originalParent === Main.uiGroup) return 'already-uiGroup';
+
+    const overlay = new Clutter.Actor({
+      name: OVERLAY_CONTAINER_NAME,
+      reactive: false,
+      clip_to_allocation: false,
+      x: 0,
+      y: 0,
+    });
+    const mode = this._attachOverlayToUiGroup(overlay);
+    this._overlayContainer = overlay;
+
+    try {
+      this._originalParent.remove_child(actor);
+      overlay.add_child(actor);
+    } catch (err) {
+      this._rescueDetachedActor(actor, this._originalParent);
+      this._destroyOverlayContainer();
+      throw err;
+    }
+
+    return mode;
+  }
+
+  /**
+   * Detaches and destroys the per-effect overlay container when it holds no live
+   * window actors, preventing leaked `Clutter.Actor` instances in `Main.uiGroup`.
+   */
+  _destroyOverlayContainer() {
+    const overlay = this._overlayContainer;
+    this._overlayContainer = null;
+    if (!overlay) return;
+
+    try {
+      const children = overlay.get_children?.() ?? overlay.children ?? [];
+      const hasLiveChild = !this._actorDestroyed && children.length > 0;
+      if (hasLiveChild) return;
+
+      overlay.get_parent?.()?.remove_child?.(overlay);
+      overlay.destroy?.();
+    } catch (e) {
+      logger.warn(
+        this.ENABLE_LOGGING,
+        `[destroy] Failed to clean up overlay container: ${e?.message ?? e}`
+      );
+    }
+  }
+
+  /**
+   * Restores `actor` from its isolated overlay container (or `Main.uiGroup`)
+   * back to its original parent container, falling back to `global.window_group`
+   * if reparenting throws, and cleans up the overlay container.
    *
    * @param {Clutter.Actor} actor - Animated window actor.
    */
   _restoreActorParent(actor) {
     const originalParent = this._originalParent;
+    const expectedParent = this._overlayContainer ?? Main.uiGroup;
     this._originalParent = null;
 
-    if (
-      this._actorDestroyed ||
-      !originalParent ||
-      originalParent === Main.uiGroup
-    ) {
-      return;
-    }
+    try {
+      if (
+        this._actorDestroyed ||
+        !originalParent ||
+        originalParent === Main.uiGroup
+      ) {
+        return;
+      }
 
-    if (
-      actor.get_parent() !== Main.uiGroup ||
-      typeof originalParent.add_child !== 'function'
-    ) {
-      if (this.ENABLE_LOGGING) {
-        logger.log(
-          true,
-          `${this._logPrefix()}restore-skip curPar=${describeActor(actor.get_parent?.())} origPar=${describeActor(originalParent)}`
+      if (
+        actor.get_parent() !== expectedParent ||
+        typeof originalParent.add_child !== 'function'
+      ) {
+        if (this.ENABLE_LOGGING) {
+          logger.log(
+            true,
+            `${this._logPrefix()}restore-skip curPar=${describeActor(actor.get_parent?.())} origPar=${describeActor(originalParent)}`
+          );
+        }
+        return;
+      }
+
+      try {
+        expectedParent.remove_child(actor);
+        originalParent.add_child(actor);
+      } catch (e) {
+        if (!actor.get_parent?.()) {
+          global.window_group?.add_child?.(actor);
+        }
+        logger.warn(
+          this.ENABLE_LOGGING,
+          `[destroy] Failed to restore original parent: ${e?.message ?? e}`
         );
       }
-      return;
-    }
-
-    try {
-      Main.uiGroup.remove_child(actor);
-      originalParent.add_child(actor);
-    } catch (e) {
-      if (!actor.get_parent?.()) {
-        global.window_group?.add_child?.(actor);
-      }
-      logger.warn(
-        this.ENABLE_LOGGING,
-        `[destroy] Failed to restore original parent: ${e?.message ?? e}`
-      );
+    } finally {
+      this._destroyOverlayContainer();
     }
   }
 
@@ -1042,7 +1154,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       const wsAnim = Boolean(Main.wm?._workspaceAnimation?._switchData);
       logger.log(
         true,
-        `${pfx}destroy-actor par=${describeActor(curParent)}(${ord.pos}) above=${ord.above} vis=${actor.visible} pvis=${actor.get_paint_visibility?.() ?? '?'} map=${actor.is_mapped?.() ?? '?'} op=${op} views=${describeStageViews(actor)}`
+        `${pfx}destroy-actor par=${describeActor(curParent)}(${ord.pos}) ov=${this._describeOverlayOrder()} above=${ord.above} vis=${actor.visible} pvis=${actor.get_paint_visibility?.() ?? '?'} map=${actor.is_mapped?.() ?? '?'} op=${op} views=${describeStageViews(actor)}`
       );
       logger.log(
         true,
@@ -1107,6 +1219,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       }
     }
 
+    this._destroyOverlayContainer();
     this._diagSignalIds = [];
     this._diagTimelineSignalIds = [];
     this._rawIcon = null;
@@ -1202,11 +1315,13 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       const op = currentActor?.get_opacity?.() ?? currentActor?.opacity ?? '?';
       logger.log(
         true,
-        `${this._logPrefix()}${tag} +${this._elapsedMs()}ms fr=${this._diagFrames} p=${this.progress.toFixed(3)} k=${this.k.toFixed(2)} j=${this.j.toFixed(2)} par=${describeActor(par)}(${ord.pos}) above=${ord.above} vis=${currentActor?.visible} pvis=${currentActor?.get_paint_visibility?.() ?? '?'} map=${currentActor?.is_mapped?.() ?? '?'} op=${op} views=${describeStageViews(currentActor)} tpos=${describeTransformedPos(currentActor)} def=${this._diagDeformCalls}/${this._diagDeformSkipped}`
+        `${this._logPrefix()}${tag} +${this._elapsedMs()}ms fr=${this._diagFrames} p=${this.progress.toFixed(3)} k=${this.k.toFixed(2)} j=${this.j.toFixed(2)} par=${describeActor(par)}(${ord.pos}) ov=${this._describeOverlayOrder()} above=${ord.above} vis=${currentActor?.visible} pvis=${currentActor?.get_paint_visibility?.() ?? '?'} map=${currentActor?.is_mapped?.() ?? '?'} op=${op} views=${describeStageViews(currentActor)} tpos=${describeTransformedPos(currentActor)} def=${this._diagDeformCalls}/${this._diagDeformSkipped}`
       );
     }
 
-    currentActor?.get_parent?.()?.queue_redraw?.();
+    const redrawTarget =
+      this._overlayContainer?.get_parent?.() ?? currentActor?.get_parent?.();
+    redrawTarget?.queue_redraw?.();
     this.invalidate();
   }
 

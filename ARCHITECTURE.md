@@ -144,7 +144,7 @@ sequenceDiagram
         Ext->>Ext: _activeEffects.add(effect)
         Ext->>Effect: actor.add_effect_with_name(name, effect)
         Effect->>Effect: Capture monitor & window geometry, determine side, set_n_tiles
-        Effect->>UI: Reparent actor below Main.modalDialogGroup
+        Effect->>UI: Reparent actor into isolated overlay below Main.layoutManager.modalDialogGroup
         Effect->>TL: Start timeline (scaled duration)
         loop Each frame (new-frame)
             TL->>Effect: on_tick_elapsed
@@ -157,7 +157,7 @@ sequenceDiagram
         end
         TL->>Effect: completed (or monitors-changed / actor destroy / kill-window-effects)
         Effect->>Ext: onDestroy(effect) -> delete from _activeEffects
-        Effect->>UI: Restore original parent (fallback: global.window_group)
+        Effect->>UI: Restore original parent & destroy overlay (fallback: global.window_group)
         Effect->>WM: destroy_actor -> original completed_* (once via _completed)
     end
 ```
@@ -166,9 +166,9 @@ sequenceDiagram
 
 - **1-for-1 Mutter Completion:** Every `Shell.WM` `'minimize'` or `'unminimize'` emission invokes the corresponding completion callback (`original_completed_minimize` / `original_completed_unminimize`) exactly once to keep Mutter's internal transition counter balanced. Each effect guards completion with `this._completed = true`, and `_handleWindowTransition`'s `catch` path invokes `completeFallback` only when `!effect?._completed`.
 - **Concurrency Cap:** `MAX_CONCURRENT_EFFECTS = 6` in `extension.js`. Transitions beyond the cap delegate directly to `completeFallback`.
-- **Compositor Z-Order:** During animation, `vfunc_set_actor` reparents `actor` from its original parent (typically `global.window_group`) into `Main.uiGroup` via `insert_child_below(actor, Main.modalDialogGroup)` when `Main.modalDialogGroup` is present under `Main.uiGroup`, keeping animated windows beneath system modal dialogs.
-- **Actor Disposal & Reparenting Recovery:** `AbstractCommonMagicLampEffect` connects to `actor::destroy` (`_actorDestroyed = true`, `_skipMetaUnminimize = true`) and skips reparenting and `meta_window.unminimize()` when an actor is already being destroyed. If restoring `_originalParent` fails after removing `actor` from `Main.uiGroup`, `actor` is re-attached to `global.window_group` if parentless.
-- **Reference Ownership:** `params.getIcon` executes synchronously once inside `_init()` and is never stored on `this`. On teardown, `destroy()` nulls `_onDestroy`, `_originalParent`, `settingsData`, `monitor`, `iconMonitor`, and `_deformSide`.
+- **Compositor Z-Order:** During animation, `vfunc_set_actor` reparents `actor` from its original parent (typically `global.window_group`) into a dedicated, non-reactive per-effect `Clutter.Actor` (`gnome-magic-lamp-overlay`) inserted into `Main.uiGroup` via `insert_child_below(overlay, Main.layoutManager.modalDialogGroup)` when present (falling back to `Main.modalDialogGroup` for test mocks). Keeping `actor` as the sole child of its overlay prevents Mutter or extension stacking updates against `actor.get_parent()` (e.g., `set_child_below_sibling(actor, null)`) from lowering the window underneath `global.window_group` and the desktop wallpaper, while keeping animated windows beneath system modal dialogs.
+- **Actor Disposal & Reparenting Recovery:** `AbstractCommonMagicLampEffect` connects to `actor::destroy` (`_actorDestroyed = true`, `_skipMetaUnminimize = true`) and skips reparenting and `meta_window.unminimize()` when an actor is already being destroyed, while still detaching and destroying the per-effect overlay container. If restoring `_originalParent` fails after removing `actor` from its overlay container, `actor` is re-attached to `global.window_group` if parentless; `_destroyOverlayContainer()` avoids calling `overlay.destroy()` while a live child actor remains attached.
+- **Reference Ownership:** `params.getIcon` executes synchronously once inside `_init()` and is never stored on `this`. On teardown, `destroy()` nulls `_onDestroy`, `_originalParent`, `_overlayContainer`, `settingsData`, `monitor`, `iconMonitor`, and `_deformSide`.
 
 ---
 
