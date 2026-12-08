@@ -60,7 +60,12 @@ export class MagicLampMinimizeEffect extends AbstractCommonMagicLampEffect {
    * @param {Clutter.Actor} actor - The affected actor.
    */
   destroy_actor(actor) {
-    completeWindowManagerMinimize(Main.wm, actor);
+    completeWindowManagerMinimize(
+      Main.wm,
+      actor,
+      this.ENABLE_LOGGING,
+      this._traceId
+    );
   }
 
   /**

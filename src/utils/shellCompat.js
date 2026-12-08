@@ -21,7 +21,7 @@
  * along with gnome-shell extension gnome-magic-lamp.  If not, see
  * <http://www.gnu.org/licenses/>.
  */
-import { logger } from './logger.js';
+import { formatWindowTag, logger } from './logger.js';
 
 /**
  * Isolates and guards private GNOME Shell API interactions (`Main.wm._shouldAnimateActor`,
@@ -60,14 +60,29 @@ function isMinimizeCallerLine(line) {
 }
 
 /**
- * Checks whether an `Error.prototype.stack` string contains a frame for
- * `_minimizeWindow` or `_unminimizeWindow`.
+ * Normalizes a boolean or getter callback into a live logging check function.
+ *
+ * @param {boolean | (() => boolean)} isLoggingEnabled - Logging flag or getter.
+ * @returns {() => boolean} Live boolean logging predicate.
+ */
+function resolveLoggingCheck(isLoggingEnabled) {
+  return typeof isLoggingEnabled === 'function'
+    ? () => Boolean(isLoggingEnabled())
+    : () => Boolean(isLoggingEnabled);
+}
+
+/**
+ * Returns the first `Error.prototype.stack` line matching an exact
+ * `_minimizeWindow` or `_unminimizeWindow` call frame, or `null`.
  *
  * @param {string} stack - Stack trace text.
- * @returns {boolean} True when a minimize/unminimize caller frame is present.
+ * @returns {string | null} Matching stack frame line or `null`.
  */
-function isMinimizeCallerStack(stack) {
-  return stack.split('\n').some(isMinimizeCallerLine);
+function findMinimizeCallerLine(stack) {
+  for (const line of stack.split('\n')) {
+    if (isMinimizeCallerLine(line)) return line.trim();
+  }
+  return null;
 }
 
 const COMPLETION_METHODS = Object.freeze([
@@ -81,10 +96,11 @@ const COMPLETION_METHODS = Object.freeze([
  * Only patches when all required hooks exist as functions on the target objects.
  *
  * @param {object} wm - `Main.wm` instance.
- * @param {boolean} isLoggingEnabled - Whether diagnostic logging is enabled.
+ * @param {boolean | (() => boolean)} [isLoggingEnabled=false] - Whether diagnostic logging is enabled (or live getter).
  * @returns {boolean} True when all required WM hooks were patched atomically.
  */
 export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
+  const checkLogging = resolveLoggingCheck(isLoggingEnabled);
   const shellwm = wm?._shellwm;
   if (
     typeof wm?._shouldAnimateActor !== 'function' ||
@@ -93,14 +109,16 @@ export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
     )
   ) {
     logger.warn(
-      isLoggingEnabled,
+      checkLogging(),
       '[shellCompat] Required Main.wm / _shellwm hooks unavailable; skipping patch.'
     );
     return false;
   }
 
-  if (wm._shouldAnimateActor._isMagicLampWrapper) {
+  const reused = Boolean(wm._shouldAnimateActor._isMagicLampWrapper);
+  if (reused) {
     wm._shouldAnimateActor._active = true;
+    wm._shouldAnimateActor._checkLogging = checkLogging;
     wm._magicLampShouldAnimateWrapper = wm._shouldAnimateActor;
     if (
       !wm.original_shouldAnimateActor &&
@@ -117,14 +135,38 @@ export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
     const wrappedShouldAnimateActor = (actor, types) => {
       if (wrappedShouldAnimateActor._active) {
         const stack = new Error().stack;
-        if (stack && isMinimizeCallerStack(stack)) {
-          return false;
+        if (stack) {
+          const matchedLine = findMinimizeCallerLine(stack);
+          if (matchedLine) {
+            if (wrappedShouldAnimateActor._checkLogging?.()) {
+              logger.log(
+                true,
+                `[wm] suppress _shouldAnimateActor win=${formatWindowTag(actor)} frame=${matchedLine}`
+              );
+            }
+            return false;
+          }
+          if (
+            /minimize/i.test(stack) &&
+            wrappedShouldAnimateActor._checkLogging?.()
+          ) {
+            const top = stack
+              .split('\n')
+              .slice(0, 3)
+              .map((s) => s.trim())
+              .join(' | ');
+            logger.warn(
+              true,
+              `[wm] unmatched minimize caller win=${formatWindowTag(actor)} stack=${top}`
+            );
+          }
         }
       }
       return origShouldAnimate.call(wm, actor, types);
     };
     wrappedShouldAnimateActor._isMagicLampWrapper = true;
     wrappedShouldAnimateActor._active = true;
+    wrappedShouldAnimateActor._checkLogging = checkLogging;
     wrappedShouldAnimateActor._origShouldAnimate = origShouldAnimate;
     wm._magicLampShouldAnimateWrapper = wrappedShouldAnimateActor;
     wm._shouldAnimateActor = wrappedShouldAnimateActor;
@@ -135,7 +177,24 @@ export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
     if (!shellwm[origKey]) {
       shellwm[origKey] = shellwm[method];
     }
-    shellwm[method] = () => {};
+    const noop = (actor) => {
+      if (noop._checkLogging?.()) {
+        logger.log(true, `[wm] noop ${method} win=${formatWindowTag(actor)}`);
+      }
+    };
+    noop._isMagicLampNoop = true;
+    noop._checkLogging = checkLogging;
+    shellwm[method] = noop;
+  }
+
+  if (checkLogging()) {
+    const shouldName = wm.original_shouldAnimateActor?.name || 'anon';
+    const minName = shellwm.original_completed_minimize?.name || 'anon';
+    const unminName = shellwm.original_completed_unminimize?.name || 'anon';
+    logger.log(
+      true,
+      `[wm] patched reused=${reused} should=${shouldName} min=${minName} unmin=${unminName}`
+    );
   }
 
   return true;
@@ -151,12 +210,14 @@ export function restoreWindowManagerHooks(wm) {
 
   if (wm._magicLampShouldAnimateWrapper) {
     wm._magicLampShouldAnimateWrapper._active = false;
+    wm._magicLampShouldAnimateWrapper._checkLogging = null;
     wm._magicLampShouldAnimateWrapper = null;
   }
 
   if (typeof wm.original_shouldAnimateActor === 'function') {
     if (wm._shouldAnimateActor?._isMagicLampWrapper) {
       wm._shouldAnimateActor._active = false;
+      wm._shouldAnimateActor._checkLogging = null;
       wm._shouldAnimateActor = wm.original_shouldAnimateActor;
     }
     wm.original_shouldAnimateActor = null;
@@ -166,6 +227,9 @@ export function restoreWindowManagerHooks(wm) {
   if (!shellwm) return;
 
   for (const method of COMPLETION_METHODS) {
+    if (shellwm[method]?._isMagicLampNoop) {
+      shellwm[method]._checkLogging = null;
+    }
     const origKey = `original_${method}`;
     if (typeof shellwm[origKey] === 'function') {
       shellwm[method] = shellwm[origKey];
@@ -181,15 +245,46 @@ export function restoreWindowManagerHooks(wm) {
  * @param {object} wm - `Main.wm` instance.
  * @param {'completed_minimize' | 'completed_unminimize'} methodName - Shell.WM completion method name.
  * @param {object} actor - Window actor completing transition.
+ * @param {boolean} [isLoggingEnabled=false] - Whether diagnostic logging is enabled.
+ * @param {number | null} [traceId=null] - Optional transition trace identifier.
  */
-export function completeWindowManagerTransition(wm, methodName, actor) {
+export function completeWindowManagerTransition(
+  wm,
+  methodName,
+  actor,
+  isLoggingEnabled = false,
+  traceId = null
+) {
   const shellwm = wm?._shellwm;
-  if (!shellwm) return;
+  if (!shellwm) {
+    if (isLoggingEnabled) {
+      const prefix = traceId ? `[tx#${traceId}] ` : '';
+      logger.warn(
+        true,
+        `${prefix}[wm] skip ${methodName}: _shellwm unavailable`
+      );
+    }
+    return;
+  }
 
   const origKey = `original_${methodName}`;
-  if (typeof shellwm[origKey] === 'function') {
+  const hasOrig = typeof shellwm[origKey] === 'function';
+  const hasMethod = typeof shellwm[methodName] === 'function';
+  if (isLoggingEnabled) {
+    const prefix = traceId ? `[tx#${traceId}] ` : '';
+    const usedKey = hasOrig ? origKey : hasMethod ? methodName : 'none';
+    const hookReplaced = Boolean(
+      hasMethod && !shellwm[methodName]._isMagicLampNoop
+    );
+    logger.log(
+      true,
+      `${prefix}[wm] call ${usedKey} win=${formatWindowTag(actor)} replaced=${hookReplaced}`
+    );
+  }
+
+  if (hasOrig) {
     shellwm[origKey](actor);
-  } else if (typeof shellwm[methodName] === 'function') {
+  } else if (hasMethod) {
     shellwm[methodName](actor);
   }
 }
@@ -200,9 +295,22 @@ export function completeWindowManagerTransition(wm, methodName, actor) {
  *
  * @param {object} wm - `Main.wm` instance.
  * @param {object} actor - Window actor being minimized.
+ * @param {boolean} [isLoggingEnabled=false] - Whether diagnostic logging is enabled.
+ * @param {number | null} [traceId=null] - Optional transition trace identifier.
  */
-export function completeWindowManagerMinimize(wm, actor) {
-  completeWindowManagerTransition(wm, 'completed_minimize', actor);
+export function completeWindowManagerMinimize(
+  wm,
+  actor,
+  isLoggingEnabled = false,
+  traceId = null
+) {
+  completeWindowManagerTransition(
+    wm,
+    'completed_minimize',
+    actor,
+    isLoggingEnabled,
+    traceId
+  );
 }
 
 /**
@@ -211,9 +319,22 @@ export function completeWindowManagerMinimize(wm, actor) {
  *
  * @param {object} wm - `Main.wm` instance.
  * @param {object} actor - Window actor being unminimized.
+ * @param {boolean} [isLoggingEnabled=false] - Whether diagnostic logging is enabled.
+ * @param {number | null} [traceId=null] - Optional transition trace identifier.
  */
-export function completeWindowManagerUnminimize(wm, actor) {
-  completeWindowManagerTransition(wm, 'completed_unminimize', actor);
+export function completeWindowManagerUnminimize(
+  wm,
+  actor,
+  isLoggingEnabled = false,
+  traceId = null
+) {
+  completeWindowManagerTransition(
+    wm,
+    'completed_unminimize',
+    actor,
+    isLoggingEnabled,
+    traceId
+  );
 }
 
 /**

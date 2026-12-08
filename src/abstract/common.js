@@ -35,7 +35,11 @@ import {
   EFFECT_OPTIONS,
   SETTING_RANGES,
 } from '../settings/data.js';
-import { logger } from '../utils/logger.js';
+import {
+  formatActorEffects,
+  formatWindowTag,
+  logger,
+} from '../utils/logger.js';
 import {
   isPrivilegedModalActive,
   resolveMonitorForWindow,
@@ -45,6 +49,131 @@ const DEFAULT_SPLIT = 0.3;
 const ICON_EDGE_EPSILON = 40;
 const DURATION_SCALE_MIN = 0.75;
 const DURATION_SCALE_MAX = 1.5;
+const MAX_DIAG_SIGNAL_LOGS = 20;
+
+/**
+ * Formats a numeric value compactly for diagnostic logs.
+ *
+ * @param {*} value - Raw value.
+ * @returns {string} Rounded integer string or `'?'`.
+ */
+function fmtInt(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? String(Math.round(value))
+    : '?';
+}
+
+/**
+ * Formats a `{ x, y, width, height }` rectangle compactly for diagnostic logs.
+ *
+ * @param {{ x: number, y: number, width: number, height: number } | null} rect - Geometry rect.
+ * @returns {string} Compact `x,y,wxH` string.
+ */
+function describeRect(rect) {
+  if (!rect) return 'null';
+  return `${fmtInt(rect.x)},${fmtInt(rect.y)},${fmtInt(rect.width)}x${fmtInt(rect.height)}`;
+}
+
+/**
+ * Maps an `St.Side` enum value to a readable name for diagnostic logs.
+ *
+ * @param {number | null} side - `St.Side` value.
+ * @returns {string} Side label.
+ */
+function describeSide(side) {
+  switch (side) {
+    case St.Side.TOP:
+      return 'TOP';
+    case St.Side.RIGHT:
+      return 'RIGHT';
+    case St.Side.BOTTOM:
+      return 'BOTTOM';
+    case St.Side.LEFT:
+      return 'LEFT';
+    default:
+      return String(side);
+  }
+}
+
+/**
+ * Produces a short, non-sensitive scene-graph actor name for diagnostic logs.
+ *
+ * @param {object | null | undefined} node - Clutter actor or container.
+ * @returns {string} Actor descriptor.
+ */
+function describeActor(node) {
+  if (!node) return 'null';
+  if (node === Main.uiGroup) return 'uiGroup';
+  if (node === global.window_group) return 'window_group';
+  if (node === global.top_window_group) return 'top_window_group';
+  if (node === Main.layoutManager?.modalDialogGroup) return 'modalDialogGroup';
+  if (node.meta_window) return `win(${formatWindowTag(node)})`;
+  return (
+    node.name ||
+    node.constructor?.$gtype?.name ||
+    node.constructor?.name ||
+    'actor'
+  );
+}
+
+/**
+ * Computes `actor`'s stacking position and up to 3 sibling actors painted above it.
+ *
+ * @param {object} actor - Target actor.
+ * @param {object | null | undefined} parent - Current parent container.
+ * @returns {{ pos: string, above: string }} Stacking summary.
+ */
+function describeChildOrder(actor, parent) {
+  const children = parent?.get_children?.() ?? parent?.children;
+  if (!Array.isArray(children)) return { pos: '?', above: '?' };
+  const idx = children.indexOf(actor);
+  if (idx < 0) return { pos: `-1/${children.length}`, above: '?' };
+  const aboveCount = children.length - 1 - idx;
+  if (aboveCount === 0) {
+    return { pos: `${idx}/${children.length}`, above: 'none' };
+  }
+  const sample = children
+    .slice(idx + 1, idx + 3)
+    .map(describeActor)
+    .join(',');
+  const suffix = aboveCount > 2 ? `+${aboveCount - 2}` : '';
+  return { pos: `${idx}/${children.length}`, above: `${sample}${suffix}` };
+}
+
+/**
+ * Reads an actor's stage view count safely.
+ *
+ * @param {object} actor - Clutter actor.
+ * @returns {string} View count or `'?'`.
+ */
+function describeStageViews(actor) {
+  const views = actor?.peek_stage_views?.();
+  return Array.isArray(views) ? String(views.length) : '?';
+}
+
+/**
+ * Reads an actor's transformed `[x, y]` position compactly.
+ *
+ * @param {object} actor - Clutter actor.
+ * @returns {string} `x,y` string or `'?'`.
+ */
+function describeTransformedPos(actor) {
+  const pos = actor?.get_transformed_position?.();
+  if (!Array.isArray(pos) || pos.length < 2) return '?';
+  return `${fmtInt(pos[0])},${fmtInt(pos[1])}`;
+}
+
+/**
+ * Reads an actor's `[scaleX, scaleY]` compactly.
+ *
+ * @param {object} actor - Clutter actor.
+ * @returns {string} `sx,sy` string or `'?'`.
+ */
+function describeScale(actor) {
+  const scale = actor?.get_scale?.();
+  if (!Array.isArray(scale) || scale.length < 2) return '?';
+  return `${Number(scale[0]).toFixed(2)},${Number(scale[1]).toFixed(2)}`;
+}
 
 /**
  * Clamp and sanitize a numeric setting value.
@@ -290,6 +419,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     super._init();
 
     this.settingsData = params.settingsData;
+    this._traceId = params.traceId ?? null;
     this._onDestroy =
       typeof params.onDestroy === 'function' ? params.onDestroy : null;
     const rawIcon =
@@ -302,6 +432,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
           height: toFiniteNumber(rawIcon.height, 0),
         }
       : this._createRect();
+    this._rawIcon = { ...this.icon };
 
     this.monitor = this._createRect();
     this.iconMonitor = this._createRect();
@@ -333,6 +464,21 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     this._completed = false;
     this._actorDestroyed = false;
     this._actorDestroyId = null;
+    this._diagStartMs = 0;
+    this._diagFrames = 0;
+    this._diagFirstProgress = null;
+    this._diagLastProgress = null;
+    this._diagMidLogged = false;
+    this._diagDeformCalls = 0;
+    this._diagDeformSkipped = 0;
+    this._diagDeformFirstSample = null;
+    this._diagDeformMidSample = null;
+    this._diagDeformSkipSample = null;
+    this._diagParentChanges = 0;
+    this._diagEventCount = 0;
+    this._diagSignalIds = [];
+    this._diagTimelineSignalIds = [];
+    this._diagWinTag = '';
 
     this.EPSILON = ICON_EDGE_EPSILON;
 
@@ -382,6 +528,158 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   /**
+   * Prefix string correlating all log lines emitted by this effect instance.
+   *
+   * @returns {string} Trace prefix or empty string.
+   */
+  _logPrefix() {
+    return this._traceId !== null ? `[tx#${this._traceId}] ` : '';
+  }
+
+  /**
+   * Milliseconds elapsed since `vfunc_set_actor` initialized this effect.
+   *
+   * @returns {number} Elapsed wall-clock milliseconds.
+   */
+  _elapsedMs() {
+    return this._diagStartMs > 0 ? Date.now() - this._diagStartMs : 0;
+  }
+
+  /**
+   * Emits a rate-limited diagnostic actor/timeline event log when logging is enabled.
+   *
+   * @param {string} message - Compact event payload.
+   */
+  _logDiagEvent(message) {
+    if (!this.ENABLE_LOGGING) return;
+    this._diagEventCount++;
+    if (this._diagEventCount > MAX_DIAG_SIGNAL_LOGS) return;
+    const capNote =
+      this._diagEventCount === MAX_DIAG_SIGNAL_LOGS ? ' (cap)' : '';
+    logger.log(
+      true,
+      `${this._logPrefix()}${message} +${this._elapsedMs()}ms${capNote}`
+    );
+  }
+
+  /**
+   * Attaches temporary logging-only signal observers to `actor` and `timerId`.
+   * All handlers are tracked and disconnected during `_stopTimeline()` / `destroy()`.
+   *
+   * @param {Clutter.Actor} actor - Animated window actor.
+   */
+  _attachDiagnosticObservers(actor) {
+    if (!this.ENABLE_LOGGING) return;
+
+    const connectActorSignal = (signalName, handler) => {
+      if (typeof actor.connect !== 'function') return;
+      try {
+        const id = actor.connect(signalName, handler);
+        if (id) this._diagSignalIds.push(id);
+      } catch (e) {
+        logger.warn(
+          true,
+          `${this._logPrefix()}diag signal ${signalName} skipped: ${e?.message ?? e}`
+        );
+      }
+    };
+
+    connectActorSignal('parent-set', (_act, oldParent) => {
+      this._diagParentChanges++;
+      const curParent = actor.get_parent?.();
+      const ord = describeChildOrder(actor, curParent);
+      this._logDiagEvent(
+        `sig parent-set old=${describeActor(oldParent)} new=${describeActor(curParent)}(${ord.pos}) above=${ord.above} vis=${actor.visible} map=${actor.is_mapped?.() ?? '?'}`
+      );
+    });
+    connectActorSignal('notify::visible', () => {
+      this._logDiagEvent(
+        `sig notify::visible vis=${actor.visible} pvis=${actor.get_paint_visibility?.() ?? '?'} map=${actor.is_mapped?.() ?? '?'} par=${describeActor(actor.get_parent?.())}`
+      );
+    });
+    connectActorSignal('notify::mapped', () => {
+      this._logDiagEvent(
+        `sig notify::mapped map=${actor.is_mapped?.() ?? '?'} vis=${actor.visible} views=${describeStageViews(actor)} par=${describeActor(actor.get_parent?.())}`
+      );
+    });
+    connectActorSignal('notify::opacity', () => {
+      this._logDiagEvent(
+        `sig notify::opacity op=${actor.get_opacity?.() ?? actor.opacity ?? '?'}`
+      );
+    });
+    connectActorSignal('show', () => {
+      this._logDiagEvent(
+        `sig show vis=${actor.visible} map=${actor.is_mapped?.() ?? '?'}`
+      );
+    });
+    connectActorSignal('hide', () => {
+      this._logDiagEvent(
+        `sig hide vis=${actor.visible} map=${actor.is_mapped?.() ?? '?'} par=${describeActor(actor.get_parent?.())}`
+      );
+    });
+    connectActorSignal('stage-views-changed', () => {
+      this._logDiagEvent(
+        `sig stage-views views=${describeStageViews(actor)} play=${this.timerId?.is_playing?.() ?? '?'} map=${actor.is_mapped?.() ?? '?'}`
+      );
+    });
+    connectActorSignal('transitions-completed', () => {
+      this._logDiagEvent(
+        `sig transitions-completed op=${actor.get_opacity?.() ?? actor.opacity ?? '?'} sc=${describeScale(actor)}`
+      );
+    });
+
+    if (typeof this.timerId?.connect === 'function') {
+      for (const [signalName, handler] of [
+        [
+          'stopped',
+          (_timer, isFinished) => {
+            this._logDiagEvent(
+              `tl stopped fin=${isFinished} el=${fmtInt(this.timerId?.get_elapsed_time?.())} p=${Number(this.timerId?.get_progress?.() ?? 0).toFixed(3)}`
+            );
+          },
+        ],
+        [
+          'paused',
+          () => {
+            this._logDiagEvent(
+              `tl paused el=${fmtInt(this.timerId?.get_elapsed_time?.())} p=${Number(this.timerId?.get_progress?.() ?? 0).toFixed(3)}`
+            );
+          },
+        ],
+      ]) {
+        try {
+          const id = this.timerId.connect(signalName, handler);
+          if (id) this._diagTimelineSignalIds.push(id);
+        } catch (e) {
+          logger.warn(
+            true,
+            `${this._logPrefix()}diag timeline ${signalName} skipped: ${e?.message ?? e}`
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Disconnects any temporary logging-only signal observers attached to `actor`.
+   *
+   * @param {Clutter.Actor} actor - Target window actor.
+   */
+  _disconnectDiagnosticActorObservers(actor) {
+    if (!this._diagSignalIds?.length) return;
+    if (!this._actorDestroyed && typeof actor?.disconnect === 'function') {
+      for (const id of this._diagSignalIds) {
+        try {
+          actor.disconnect(id);
+        } catch {
+          // Ignore teardown disconnect races on diagnostic observers.
+        }
+      }
+    }
+    this._diagSignalIds = [];
+  }
+
+  /**
    * Clutter lifecycle hook invoked when the effect is attached to or detached from an actor.
    * Captures monitor/window geometry, reparents the actor below `Main.modalDialogGroup`,
    * and starts the frame-clock-driven `Clutter.Timeline`.
@@ -391,7 +689,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   vfunc_set_actor(actor) {
     if (!actor) {
       this._isDetaching = true;
-      this.destroy();
+      this.destroy('detach');
       super.vfunc_set_actor(actor);
       return;
     }
@@ -400,16 +698,22 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
 
     if (this.initialized || this._isDestroying) return;
     this.initialized = true;
+    this._diagStartMs = Date.now();
+    if (this.ENABLE_LOGGING) {
+      this._diagWinTag = formatWindowTag(actor);
+    }
 
     this.monitor =
       resolveMonitorForWindow(Main.layoutManager, actor?.meta_window) ??
       this._createRect();
 
     // Read geometry BEFORE re-parenting
+    const rawX = actor.get_x?.();
+    const rawY = actor.get_y?.();
     const size = actor.get_size?.();
     const [rawW, rawH] = Array.isArray(size) ? size : [0, 0];
-    this.window.x = toFiniteNumber(actor.get_x?.()) - this.monitor.x;
-    this.window.y = toFiniteNumber(actor.get_y?.()) - this.monitor.y;
+    this.window.x = toFiniteNumber(rawX) - this.monitor.x;
+    this.window.y = toFiniteNumber(rawY) - this.monitor.y;
     this.window.width = toFiniteNumber(rawW, 0);
     this.window.height = toFiniteNumber(rawH, 0);
 
@@ -418,6 +722,13 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
 
     // Re-parent to Main.uiGroup below modalDialogGroup to avoid obscuring system modals
     this._originalParent = actor.get_parent();
+    const origParentName = this.ENABLE_LOGGING
+      ? describeActor(this._originalParent)
+      : '';
+    const origOrder = this.ENABLE_LOGGING
+      ? describeChildOrder(actor, this._originalParent)
+      : null;
+    let reparentMode = 'none';
     if (
       this._originalParent &&
       Main.uiGroup &&
@@ -429,9 +740,13 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
         typeof Main.uiGroup.insert_child_below === 'function'
       ) {
         Main.uiGroup.insert_child_below(actor, Main.modalDialogGroup);
+        reparentMode = 'below-modal';
       } else {
         Main.uiGroup.add_child(actor);
+        reparentMode = 'uiGroup-top';
       }
+    } else if (this._originalParent === Main.uiGroup) {
+      reparentMode = 'already-uiGroup';
     }
 
     // Scale factor helps avoid crazy-fast durations for small windows and slow for big ones for a more consistent perception.
@@ -452,24 +767,54 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       'new-frame',
       this.on_tick_elapsed.bind(this)
     );
-    this.completedEvent = this.timerId.connect(
-      'completed',
-      this.destroy.bind(this)
+    this.completedEvent = this.timerId.connect('completed', () =>
+      this.destroy('completed')
     );
+    this._attachDiagnosticObservers(actor);
     this.timerId.start();
 
     // Safely abort/destroy animation if monitor layout changes or actor is destroyed mid-flight
     this._monitorsChangedId =
-      Main.layoutManager?.connect?.('monitors-changed', () => this.destroy()) ??
-      null;
+      Main.layoutManager?.connect?.('monitors-changed', () =>
+        this.destroy('monitors-changed')
+      ) ?? null;
     this._actorDestroyId =
       actor.connect?.('destroy', () => {
         this._actorDestroyed = true;
         this._skipMetaUnminimize = true;
-        this.destroy();
+        this.destroy('actor-destroy');
       }) ?? null;
 
-    logger.log(this.ENABLE_LOGGING, 'Effect initialized.');
+    if (this.ENABLE_LOGGING) {
+      const pfx = this._logPrefix();
+      const mw = actor.meta_window;
+      const monIdx = mw?.get_monitor?.() ?? '?';
+      const stSettings = St.Settings?.get?.();
+      const slowDown = stSettings?.slow_down_factor ?? '?';
+      const redMot = stSettings?.reduced_motion ?? '?';
+      const newParent = actor.get_parent?.();
+      const newOrder = describeChildOrder(actor, newParent);
+      const op = actor.get_opacity?.() ?? actor.opacity ?? '?';
+      const hasMainModal = Boolean(Main.modalDialogGroup);
+      const hasLmModal = Boolean(Main.layoutManager?.modalDialogGroup);
+      logger.log(
+        true,
+        `${pfx}init-geom win=${this._diagWinTag} act=${fmtInt(rawX)},${fmtInt(rawY)},${fmtInt(rawW)}x${fmtInt(rawH)} loc=${describeRect(this.window)} mon=${monIdx}:${describeRect(this.monitor)} monSz=${Boolean(mw?.is_monitor_sized?.())}`
+      );
+      logger.log(
+        true,
+        `${pfx}init-icon raw=${describeRect(this._rawIcon)} snap=${describeRect(this.icon)} iMon=${describeRect(this.iconMonitor)} side=${describeSide(this.iconPosition)} dur=${duration} sc=${scaleFactor.toFixed(2)} slow=${slowDown} rm=${redMot}`
+      );
+      logger.log(
+        true,
+        `${pfx}init-actor par=${origParentName}(${origOrder?.pos})->${describeActor(newParent)}(${newOrder.pos}) mode=${reparentMode} above=${newOrder.above} vis=${actor.visible} pvis=${actor.get_paint_visibility?.() ?? '?'} map=${actor.is_mapped?.() ?? '?'} op=${op} sc=${describeScale(actor)}`
+      );
+      logger.log(
+        true,
+        `${pfx}init-pipe tex=${Boolean(actor.get_texture?.())} alloc=${actor.has_allocation?.() ?? '?'} views=${describeStageViews(actor)} play=${this.timerId.is_playing?.() ?? '?'} tpos=${describeTransformedPos(actor)} clip=${Boolean(actor.has_clip ?? actor.clip_to_allocation)} mGrp=${hasMainModal}/${hasLmModal} showWs=${mw?.showing_on_its_workspace?.() ?? '?'} min=${Boolean(mw?.minimized)}`
+      );
+      logger.log(true, `${pfx}Effect initialized.`);
+    }
   }
 
   /**
@@ -597,8 +942,19 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   _stopTimeline() {
     if (!this.timerId) return;
 
-    this.timerId.stop(); // Ensure timeline halts immediately
     const timer = this.timerId;
+    if (this._diagTimelineSignalIds?.length) {
+      for (const id of this._diagTimelineSignalIds) {
+        try {
+          timer.disconnect(id);
+        } catch {
+          // Ignore teardown disconnect races on diagnostic observers.
+        }
+      }
+      this._diagTimelineSignalIds = [];
+    }
+
+    timer.stop(); // Ensure timeline halts immediately
     this.timerId = null;
 
     if (this.newFrameEvent) {
@@ -633,6 +989,12 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       actor.get_parent() !== Main.uiGroup ||
       typeof originalParent.add_child !== 'function'
     ) {
+      if (this.ENABLE_LOGGING) {
+        logger.log(
+          true,
+          `${this._logPrefix()}restore-skip curPar=${describeActor(actor.get_parent?.())} origPar=${describeActor(originalParent)}`
+        );
+      }
       return;
     }
 
@@ -651,11 +1013,64 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   /**
+   * Emits compact diagnostic teardown summary lines before stopping the timeline
+   * and restoring the actor's original parent container.
+   *
+   * @param {*} reason - Teardown trigger tag.
+   * @param {Clutter.Actor | null} actor - Attached window actor, if still present.
+   */
+  _logDestroySummary(reason, actor) {
+    const destroyReason = typeof reason === 'string' ? reason : 'unknown';
+    const pfx = this._logPrefix();
+    const firstP =
+      this._diagFirstProgress === null
+        ? '-'
+        : this._diagFirstProgress.toFixed(3);
+    const lastP =
+      this._diagLastProgress === null ? '-' : this._diagLastProgress.toFixed(3);
+    const tlPlay = this.timerId?.is_playing?.() ?? '?';
+    const tlEl = fmtInt(this.timerId?.get_elapsed_time?.());
+    logger.log(
+      true,
+      `${pfx}destroy reason=${destroyReason} win=${this._diagWinTag || formatWindowTag(actor)} +${this._elapsedMs()}ms tl=${tlEl}ms/${tlPlay} fr=${this._diagFrames} p=${firstP}..${lastP} k=${this.k.toFixed(2)} j=${this.j.toFixed(2)} def=${this._diagDeformCalls}/${this._diagDeformSkipped} pChg=${this._diagParentChanges}`
+    );
+    if (actor) {
+      const curParent = actor.get_parent?.();
+      const ord = describeChildOrder(actor, curParent);
+      const op = actor.get_opacity?.() ?? actor.opacity ?? '?';
+      const mw = actor.meta_window;
+      const wsAnim = Boolean(Main.wm?._workspaceAnimation?._switchData);
+      logger.log(
+        true,
+        `${pfx}destroy-actor par=${describeActor(curParent)}(${ord.pos}) above=${ord.above} vis=${actor.visible} pvis=${actor.get_paint_visibility?.() ?? '?'} map=${actor.is_mapped?.() ?? '?'} op=${op} views=${describeStageViews(actor)}`
+      );
+      logger.log(
+        true,
+        `${pfx}destroy-env min=${Boolean(mw?.minimized)} mod=${Main.modalCount ?? 0}/${Main.actionMode ?? '?'} wsAnim=${wsAnim} fx=[${formatActorEffects(actor)}]`
+      );
+    } else {
+      logger.log(true, `${pfx}destroy-actor actor=null`);
+    }
+    if (
+      this._diagDeformFirstSample ||
+      this._diagDeformMidSample ||
+      this._diagDeformSkipSample
+    ) {
+      logger.log(
+        true,
+        `${pfx}deform-sample first=[${this._diagDeformFirstSample ?? '-'}] mid=[${this._diagDeformMidSample ?? '-'}] skip=[${this._diagDeformSkipSample ?? '-'}]`
+      );
+    }
+  }
+
+  /**
    * Idempotently halts the timeline, disconnects all signal handlers, restores
    * the actor's original parent container, removes the effect, invokes `destroy_actor`
    * at most once, and releases external object references.
+   *
+   * @param {string} [reason='unknown'] - Diagnostic teardown reason label.
    */
-  destroy() {
+  destroy(reason = 'unknown') {
     if (this._isDestroying) return;
     this._isDestroying = true;
     this._onDestroy?.(this);
@@ -666,10 +1081,15 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       this._monitorsChangedId = null;
     }
 
+    const actor = this.get_actor();
+    if (this.ENABLE_LOGGING) {
+      this._logDestroySummary(reason, actor);
+    }
+
     this._stopTimeline();
 
-    const actor = this.get_actor();
     if (actor) {
+      this._disconnectDiagnosticActorObservers(actor);
       if (this._actorDestroyId && !this._actorDestroyed) {
         actor.disconnect?.(this._actorDestroyId);
       }
@@ -687,6 +1107,9 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       }
     }
 
+    this._diagSignalIds = [];
+    this._diagTimelineSignalIds = [];
+    this._rawIcon = null;
     this._originalParent = null;
     this.settingsData = null;
     this.monitor = null;
@@ -750,18 +1173,39 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
    */
   // eslint-disable-next-line no-unused-vars
   on_tick_elapsed(timer, _msecs) {
-    if (
-      Main.overview?.visible ||
-      isPrivilegedModalActive(Main, Shell.ActionMode)
-    ) {
-      this.destroy();
+    if (Main.overview?.visible) {
+      this.destroy('overview-visible');
+      return;
+    }
+    if (isPrivilegedModalActive(Main, Shell.ActionMode)) {
+      this.destroy('privileged-modal');
       return;
     }
 
     this.progress = timer.get_progress();
     this.update_progress(this.progress);
+    this._diagFrames++;
+    if (this._diagFirstProgress === null) {
+      this._diagFirstProgress = this.progress;
+    }
+    this._diagLastProgress = this.progress;
 
     const currentActor = this.get_actor?.() ?? this.actor;
+    if (
+      this.ENABLE_LOGGING &&
+      (this._diagFrames === 1 || (!this._diagMidLogged && this.progress >= 0.5))
+    ) {
+      const tag = this._diagFrames === 1 ? 'tick#1' : 'tick-mid';
+      if (this.progress >= 0.5) this._diagMidLogged = true;
+      const par = currentActor?.get_parent?.();
+      const ord = describeChildOrder(currentActor, par);
+      const op = currentActor?.get_opacity?.() ?? currentActor?.opacity ?? '?';
+      logger.log(
+        true,
+        `${this._logPrefix()}${tag} +${this._elapsedMs()}ms fr=${this._diagFrames} p=${this.progress.toFixed(3)} k=${this.k.toFixed(2)} j=${this.j.toFixed(2)} par=${describeActor(par)}(${ord.pos}) above=${ord.above} vis=${currentActor?.visible} pvis=${currentActor?.get_paint_visibility?.() ?? '?'} map=${currentActor?.is_mapped?.() ?? '?'} op=${op} views=${describeStageViews(currentActor)} tpos=${describeTransformedPos(currentActor)} def=${this._diagDeformCalls}/${this._diagDeformSkipped}`
+      );
+    }
+
     currentActor?.get_parent?.()?.queue_redraw?.();
     this.invalidate();
   }
@@ -805,10 +1249,25 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       this.window.width <= 0 ||
       this.window.height <= 0
     ) {
+      this._diagDeformSkipped++;
+      if (this.ENABLE_LOGGING && !this._diagDeformSkipSample) {
+        this._diagDeformSkipSample = `init=${this.initialized} dest=${this._isDestroying} w=${w} h=${h} win=${this.window?.width}x${this.window?.height}`;
+      }
       return;
     }
 
     this._deformSide(v, w / this.window.width, h / this.window.height);
+    this._diagDeformCalls++;
+    if (this.ENABLE_LOGGING) {
+      if (!this._diagDeformFirstSample) {
+        this._diagDeformFirstSample = `${fmtInt(w)}x${fmtInt(h)} (${v.tx.toFixed(1)},${v.ty.toFixed(1)})->(${fmtInt(v.x)},${fmtInt(v.y)}) k=${this.k.toFixed(2)} j=${this.j.toFixed(2)}`;
+      } else if (
+        !this._diagDeformMidSample &&
+        (this.k >= 0.5 || this.j > 0.2)
+      ) {
+        this._diagDeformMidSample = `${fmtInt(w)}x${fmtInt(h)} (${v.tx.toFixed(1)},${v.ty.toFixed(1)})->(${fmtInt(v.x)},${fmtInt(v.y)}) k=${this.k.toFixed(2)} j=${this.j.toFixed(2)}`;
+      }
+    }
   }
 
   /**

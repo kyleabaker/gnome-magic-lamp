@@ -53,6 +53,44 @@ function createLogMethod(level) {
 }
 
 /**
+ * Builds a privacy-safe window identifier (`wmClass#id`) without reading
+ * sensitive window titles (`meta_window.get_title()`).
+ *
+ * @param {object} actor - Window actor or nullish value.
+ * @returns {string} Non-sensitive identifier suitable for diagnostic logs.
+ */
+export function formatWindowTag(actor) {
+  const metaWin = actor?.meta_window;
+  if (!metaWin) return 'no-window';
+  const wmClass = metaWin.get_wm_class?.() || 'Window';
+  const winId = metaWin.get_id?.();
+  return winId !== undefined && winId !== null
+    ? `${wmClass}#${winId}`
+    : wmClass;
+}
+
+/**
+ * Formats attached Clutter effect names/types on `actor` as a compact string.
+ *
+ * @param {object} actor - Window actor or nullish value.
+ * @returns {string} Comma-separated effect labels (or `'none'` / `'?'`).
+ */
+export function formatActorEffects(actor) {
+  if (typeof actor?.get_effects !== 'function') return '?';
+  const effects = actor.get_effects();
+  if (!Array.isArray(effects) || effects.length === 0) return 'none';
+  return effects
+    .map(
+      (fx) =>
+        fx?.name ||
+        fx?.constructor?.$gtype?.name ||
+        fx?.constructor?.name ||
+        '?'
+    )
+    .join(',');
+}
+
+/**
  * Conditional console logger gated by the extension's `enable-logging` setting.
  */
 export const logger = {

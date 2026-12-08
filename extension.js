@@ -34,7 +34,11 @@ import { createSettingsData } from './src/settings/data.js';
 
 import { MagicLampMinimizeEffect } from './src/effects/minimize.js';
 import { MagicLampUnminimizeEffect } from './src/effects/unminimize.js';
-import { logger } from './src/utils/logger.js';
+import {
+  formatActorEffects,
+  formatWindowTag,
+  logger,
+} from './src/utils/logger.js';
 import {
   completeWindowManagerMinimize,
   completeWindowManagerUnminimize,
@@ -69,6 +73,7 @@ export default class GnomeMagicLampExtension extends Extension {
   enable() {
     this.settingsData = createSettingsData(this.getSettings());
     this._activeEffects = new Set();
+    this._traceSeq = 0;
 
     if (typeof global.window_manager?.connect === 'function') {
       if (this._patchWindowManager()) {
@@ -91,7 +96,26 @@ export default class GnomeMagicLampExtension extends Extension {
       );
     }
 
-    logger.log(this.ENABLE_LOGGING, 'Extension enabled.');
+    if (this.ENABLE_LOGGING) {
+      logger.log(true, 'Extension enabled.');
+      this._logMonitorLayout();
+    }
+  }
+
+  /**
+   * Logs configured monitor geometry, scale factors, and primary index when enabled.
+   */
+  _logMonitorLayout() {
+    const monitors = Main.layoutManager?.monitors;
+    if (!Array.isArray(monitors)) return;
+    const primaryIdx = Main.layoutManager?.primaryIndex ?? '?';
+    const summary = monitors
+      .map((m, i) => {
+        const scale = global.display?.get_monitor_scale?.(i) ?? '?';
+        return `${i}:${m.x},${m.y},${m.width}x${m.height}@${scale}`;
+      })
+      .join(' ');
+    logger.log(true, `[enable] monitors primary=${primaryIdx} ${summary}`);
   }
 
   /**
@@ -108,7 +132,10 @@ export default class GnomeMagicLampExtension extends Extension {
       global.get_window_actors?.()?.forEach((actor) => {
         if (!actor) return;
         try {
-          this._removeEffects(actor, { skipMetaUnminimize: true });
+          this._removeEffects(actor, {
+            skipMetaUnminimize: true,
+            reason: 'disable',
+          });
         } catch (err) {
           logger.error(
             this.ENABLE_LOGGING,
@@ -122,7 +149,7 @@ export default class GnomeMagicLampExtension extends Extension {
         for (const effect of this._activeEffects) {
           try {
             effect._skipMetaUnminimize = true;
-            effect.destroy();
+            effect.destroy('disable');
           } catch (err) {
             logger.error(
               this.ENABLE_LOGGING,
@@ -146,7 +173,7 @@ export default class GnomeMagicLampExtension extends Extension {
    * @returns {boolean} True when all required hooks were patched.
    */
   _patchWindowManager() {
-    return patchWindowManagerHooks(Main.wm, this.ENABLE_LOGGING);
+    return patchWindowManagerHooks(Main.wm, () => this.ENABLE_LOGGING);
   }
 
   /**
@@ -170,6 +197,7 @@ export default class GnomeMagicLampExtension extends Extension {
 
     this._minimizeId = global.window_manager.connect('minimize', (e, actor) => {
       this._handleWindowTransition(actor, {
+        transitionKind: 'minimize',
         effectName: MINIMIZE_EFFECT_NAME,
         EffectClass: MagicLampMinimizeEffect,
         completeFallback: completeWindowManagerMinimize,
@@ -182,6 +210,7 @@ export default class GnomeMagicLampExtension extends Extension {
       'unminimize',
       (e, actor) => {
         this._handleWindowTransition(actor, {
+          transitionKind: 'unminimize',
           effectName: UNMINIMIZE_EFFECT_NAME,
           EffectClass: MagicLampUnminimizeEffect,
           completeFallback: completeWindowManagerUnminimize,
@@ -194,9 +223,121 @@ export default class GnomeMagicLampExtension extends Extension {
     this._killEffectsId = global.window_manager.connect(
       'kill-window-effects',
       (_wm, actor) => {
-        this._removeEffects(actor, { skipMetaUnminimize: true });
+        if (this.ENABLE_LOGGING) {
+          const hasMin = Boolean(actor?.get_effect?.(MINIMIZE_EFFECT_NAME));
+          const hasUnmin = Boolean(actor?.get_effect?.(UNMINIMIZE_EFFECT_NAME));
+          logger.log(
+            true,
+            `[signal] kill-window-effects win=${formatWindowTag(actor)} min=${hasMin} unmin=${hasUnmin} fx=[${formatActorEffects(actor)}]`
+          );
+        }
+        this._removeEffects(actor, {
+          skipMetaUnminimize: true,
+          reason: 'kill-window-effects',
+        });
       }
     );
+
+    // Optional read-only diagnostic signals for correlating workspace/size transitions
+    try {
+      this._switchWorkspaceId = global.window_manager.connect(
+        'switch-workspace',
+        (_wm, from, to, direction) => {
+          if (this.ENABLE_LOGGING) {
+            logger.log(
+              true,
+              `[signal] switch-workspace from=${from} to=${to} dir=${direction} activeFx=${this._activeEffects?.size ?? 0}`
+            );
+          }
+        }
+      );
+    } catch {
+      this._switchWorkspaceId = null;
+    }
+
+    try {
+      this._sizeChangeId = global.window_manager.connect(
+        'size-change',
+        (_wm, actor, whichChange) => {
+          if (this.ENABLE_LOGGING) {
+            const hasMin = Boolean(actor?.get_effect?.(MINIMIZE_EFFECT_NAME));
+            const hasUnmin = Boolean(
+              actor?.get_effect?.(UNMINIMIZE_EFFECT_NAME)
+            );
+            logger.log(
+              true,
+              `[signal] size-change win=${formatWindowTag(actor)} change=${whichChange} min=${hasMin} unmin=${hasUnmin}`
+            );
+          }
+        }
+      );
+    } catch {
+      this._sizeChangeId = null;
+    }
+  }
+
+  /**
+   * Logs window, hook, and workspace state at the start of a transition.
+   *
+   * @param {number} traceId - Monotonic transition trace ID.
+   * @param {string} transitionKind - Transition name (`'minimize'` or `'unminimize'`).
+   * @param {Meta.WindowActor} actor - Compositor window actor undergoing transition.
+   */
+  _logTransitionStart(traceId, transitionKind, actor) {
+    const mw = actor.meta_window;
+    const activeWsIdx =
+      global.workspace_manager?.get_active_workspace?.()?.index?.() ?? '?';
+    const winWsIdx = mw?.get_workspace?.()?.index?.() ?? '?';
+    const monIdx = mw?.get_monitor?.() ?? '?';
+    const isMax = mw?.is_maximized?.() ?? '?';
+    const clientType = mw?.get_client_type?.() ?? '?';
+    const showing = mw?.showing_on_its_workspace?.() ?? '?';
+    const shouldOk =
+      Main.wm?._shouldAnimateActor === Main.wm?._magicLampShouldAnimateWrapper;
+    const hookMethod =
+      transitionKind === 'unminimize'
+        ? 'completed_unminimize'
+        : 'completed_minimize';
+    const noopOk = Boolean(Main.wm?._shellwm?.[hookMethod]?._isMagicLampNoop);
+    logger.log(
+      true,
+      `[tx#${traceId}] ${transitionKind} win=${formatWindowTag(actor)} mon=${monIdx} ws=${activeWsIdx}/${winWsIdx} max=${isMax} show=${showing} cli=${clientType} active=${this._activeEffects?.size ?? 0} hooks=${shouldOk}/${noopOk}`
+    );
+    logger.log(
+      true,
+      `[tx#${traceId}] pre-attach vis=${actor.visible} min=${Boolean(mw?.minimized)} wsSw=${Boolean(Main.wm?._switchInProgress)} wsAnim=${Boolean(Main.wm?._workspaceAnimation?._switchData)} fx=[${formatActorEffects(actor)}]`
+    );
+  }
+
+  /**
+   * Logs why a window transition was suppressed when diagnostic logging is active.
+   *
+   * @param {boolean} loggingEnabled - Whether logging is enabled.
+   * @param {number | null} traceId - Monotonic transition trace ID.
+   * @param {object} flags - Evaluated suppression gate flags.
+   */
+  _logTransitionSuppressed(loggingEnabled, traceId, flags) {
+    if (!loggingEnabled) return;
+    logger.log(
+      true,
+      `[tx#${traceId}] suppressed ov=${flags.overviewVisible} pMod=${flags.privModal} mCnt=${Main.modalCount ?? 0} mode=${Main.actionMode ?? '?'} anim=${flags.animationsEnabled} onWs=${flags.onActiveWs} cap=${flags.overCap}`
+    );
+  }
+
+  /**
+   * Checks whether `actor` belongs to the currently active workspace.
+   *
+   * @param {Meta.WindowActor} actor - Target window actor.
+   * @returns {boolean} True when on the active workspace (or workspace info unavailable).
+   */
+  _isActorOnActiveWorkspace(actor) {
+    const activeWs = global.workspace_manager?.get_active_workspace?.();
+    if (!activeWs || !actor.meta_window) return true;
+    if (actor.meta_window.is_on_all_workspaces?.()) return true;
+    if (typeof actor.meta_window.located_on_workspace === 'function') {
+      return Boolean(actor.meta_window.located_on_workspace(activeWs));
+    }
+    return true;
   }
 
   /**
@@ -211,6 +352,7 @@ export default class GnomeMagicLampExtension extends Extension {
    *
    * @param {Meta.WindowActor} actor - Compositor window actor undergoing transition.
    * @param {object} options - Transition configuration.
+   * @param {string} [options.transitionKind='transition'] - Human-readable transition label for logs.
    * @param {string} options.effectName - Unique Clutter effect slot name on `actor`.
    * @param {typeof import('./src/abstract/common.js').AbstractCommonMagicLampEffect} options.EffectClass - Concrete effect subclass.
    * @param {(wm: object, actor: Meta.WindowActor) => void} options.completeFallback - Direct `Shell.WM` completion callback.
@@ -220,6 +362,7 @@ export default class GnomeMagicLampExtension extends Extension {
   _handleWindowTransition(
     actor,
     {
+      transitionKind = 'transition',
       effectName,
       EffectClass,
       completeFallback,
@@ -229,27 +372,41 @@ export default class GnomeMagicLampExtension extends Extension {
   ) {
     if (!actor) return;
 
-    this._removeEffects(actor, { skipMetaUnminimize });
+    const loggingEnabled = this.ENABLE_LOGGING;
+    let traceId = null;
+    if (loggingEnabled) {
+      this._traceSeq = (this._traceSeq ?? 0) + 1;
+      traceId = this._traceSeq;
+      this._logTransitionStart(traceId, transitionKind, actor);
+    }
 
-    const activeWs = global.workspace_manager?.get_active_workspace?.();
-    const onActiveWs =
-      !activeWs ||
-      !actor.meta_window ||
-      Boolean(actor.meta_window.is_on_all_workspaces?.()) ||
-      (typeof actor.meta_window.located_on_workspace === 'function'
-        ? Boolean(actor.meta_window.located_on_workspace(activeWs))
-        : true);
+    this._removeEffects(actor, {
+      skipMetaUnminimize,
+      reason: `replace-by-${transitionKind}`,
+    });
+
+    const onActiveWs = this._isActorOnActiveWorkspace(actor);
     const animationsEnabled = St.Settings?.get?.()?.enable_animations ?? true;
+    const overviewVisible = Boolean(Main.overview?.visible);
+    const privModal = isPrivilegedModalActive(Main, Shell.ActionMode);
+    const overCap = (this._activeEffects?.size ?? 0) >= MAX_CONCURRENT_EFFECTS;
 
     if (
-      Main.overview?.visible ||
-      isPrivilegedModalActive(Main, Shell.ActionMode) ||
+      overviewVisible ||
+      privModal ||
       !animationsEnabled ||
       !onActiveWs ||
-      (this._activeEffects?.size ?? 0) >= MAX_CONCURRENT_EFFECTS
+      overCap
     ) {
+      this._logTransitionSuppressed(loggingEnabled, traceId, {
+        overviewVisible,
+        privModal,
+        animationsEnabled,
+        onActiveWs,
+        overCap,
+      });
       if (showBeforeEffect && onActiveWs) actor.show?.();
-      completeFallback(Main.wm, actor);
+      completeFallback(Main.wm, actor, loggingEnabled, traceId);
       return;
     }
 
@@ -259,7 +416,8 @@ export default class GnomeMagicLampExtension extends Extension {
     try {
       effect = new EffectClass({
         settingsData: this.settingsData,
-        getIcon: () => this._getIcon(actor),
+        traceId,
+        getIcon: () => this._getIcon(actor, traceId),
         onDestroy: (destroyedEffect) => {
           this._activeEffects?.delete(destroyedEffect);
         },
@@ -269,11 +427,11 @@ export default class GnomeMagicLampExtension extends Extension {
     } catch (err) {
       if (effect) {
         this._activeEffects?.delete(effect);
-        effect.destroy?.();
+        effect.destroy?.('attach-error');
       }
       logger.error(this.ENABLE_LOGGING, `Failed to attach ${effectName}`, err);
       if (!effect?._completed) {
-        completeFallback(Main.wm, actor);
+        completeFallback(Main.wm, actor, this.ENABLE_LOGGING, traceId);
       }
     }
   }
@@ -296,6 +454,16 @@ export default class GnomeMagicLampExtension extends Extension {
       global.window_manager?.disconnect?.(this._killEffectsId);
       this._killEffectsId = null;
     }
+
+    if (this._switchWorkspaceId) {
+      global.window_manager?.disconnect?.(this._switchWorkspaceId);
+      this._switchWorkspaceId = null;
+    }
+
+    if (this._sizeChangeId) {
+      global.window_manager?.disconnect?.(this._sizeChangeId);
+      this._sizeChangeId = null;
+    }
   }
 
   /**
@@ -307,13 +475,15 @@ export default class GnomeMagicLampExtension extends Extension {
    * 3. Bottom-center fallback on the window's resolved monitor.
    *
    * @param {Meta.WindowActor} actor - Window actor being animated.
+   * @param {number | null} [traceId=null] - Optional transition trace identifier.
    * @returns {{ x: number, y: number, width: number, height: number }}
    */
-  _getIcon(actor) {
+  _getIcon(actor, traceId = null) {
+    const prefix = traceId ? `[tx#${traceId}] ` : '';
     if (!actor?.meta_window) {
       logger.log(
         this.ENABLE_LOGGING,
-        '[getIcon] Resolved default immediately, no meta window available'
+        `${prefix}[getIcon] Resolved default immediately, no meta window available`
       );
       return { x: 0, y: 0, width: 0, height: 0 };
     }
@@ -332,7 +502,7 @@ export default class GnomeMagicLampExtension extends Extension {
       if (loggingEnabled) {
         logger.log(
           true,
-          `[getIcon] "${windowLabel}" Resolved via window manager icon geometry`
+          `${prefix}[getIcon] "${windowLabel}" Resolved via window manager icon geometry: ${icon.x},${icon.y},${icon.width}x${icon.height}`
         );
       }
       return {
@@ -349,7 +519,7 @@ export default class GnomeMagicLampExtension extends Extension {
       if (loggingEnabled) {
         logger.log(
           true,
-          `[getIcon] "${windowLabel}" Resolved via live dash: x=${dashIcon.x}, y=${dashIcon.y}`
+          `${prefix}[getIcon] "${windowLabel}" Resolved via live dash: ${dashIcon.x},${dashIcon.y},${dashIcon.width}x${dashIcon.height}`
         );
       }
       return dashIcon;
@@ -364,24 +534,25 @@ export default class GnomeMagicLampExtension extends Extension {
       if (loggingEnabled) {
         logger.log(
           true,
-          `[getIcon] "${windowLabel}" Falling back to non-monitor default`
+          `${prefix}[getIcon] "${windowLabel}" Falling back to non-monitor default`
         );
       }
       return { x: 0, y: 0, width: 0, height: 0 };
     }
 
-    if (loggingEnabled) {
-      logger.log(
-        true,
-        `[getIcon] "${windowLabel}" Falling back to monitor bottom-center`
-      );
-    }
-    return {
+    const fallback = {
       x: monitor.x + monitor.width / 2,
       y: monitor.y + monitor.height,
       width: 0,
       height: 0,
     };
+    if (loggingEnabled) {
+      logger.log(
+        true,
+        `${prefix}[getIcon] "${windowLabel}" Falling back to monitor bottom-center: ${fallback.x},${fallback.y} mon=${monitor.x},${monitor.y},${monitor.width}x${monitor.height}`
+      );
+    }
+    return fallback;
   }
 
   /**
@@ -405,17 +576,28 @@ export default class GnomeMagicLampExtension extends Extension {
    * @param {Meta.WindowActor} actor - Target window actor.
    * @param {object} [options] - Cleanup options.
    * @param {boolean} [options.skipMetaUnminimize=false] - Suppresses `meta_window.unminimize()` during teardown.
+   * @param {string} [options.reason='remove'] - Teardown reason label for diagnostic logging.
    */
-  _removeEffects(actor, { skipMetaUnminimize = false } = {}) {
+  _removeEffects(
+    actor,
+    { skipMetaUnminimize = false, reason = 'remove' } = {}
+  ) {
     if (!actor) return;
 
     const minimizeEffect = actor.get_effect(MINIMIZE_EFFECT_NAME);
-    if (minimizeEffect) minimizeEffect.destroy();
-
     const unminimizeEffect = actor.get_effect(UNMINIMIZE_EFFECT_NAME);
+    if (this.ENABLE_LOGGING && (minimizeEffect || unminimizeEffect)) {
+      logger.log(
+        true,
+        `[removeEffects] win=${formatWindowTag(actor)} reason=${reason} min=${Boolean(minimizeEffect)} unmin=${Boolean(unminimizeEffect)} skipUnmin=${skipMetaUnminimize}`
+      );
+    }
+
+    if (minimizeEffect) minimizeEffect.destroy(reason);
+
     if (unminimizeEffect) {
       if (skipMetaUnminimize) unminimizeEffect._skipMetaUnminimize = true;
-      unminimizeEffect.destroy();
+      unminimizeEffect.destroy(reason);
     }
   }
 }
