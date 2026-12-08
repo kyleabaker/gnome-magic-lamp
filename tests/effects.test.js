@@ -145,78 +145,37 @@ test('AbstractCommonMagicLampEffect: survives non-iterable actor.get_size() retu
 });
 
 test('deformNearEdge & deformFarEdge: pure axis-agnostic math preserves identity at k=0, j=0 and finite output', () => {
+  const nearGeometry = {
+    winPrimary: 200,
+    winSizePrimary: 800,
+    winSecondary: 150,
+    winSizeSecondary: 600,
+    iconSizePrimary: 0,
+    iconSecondary: 500,
+    iconSizeSecondary: 48,
+    borderPrimary: 0,
+  };
+  const farGeometry = {
+    ...nearGeometry,
+    borderPrimary: 1920,
+  };
+
   for (const mode of ['default', 'sine']) {
     for (const tp of [0, 0.5, 1]) {
       for (const ts of [0, 0.5, 1]) {
-        const [np, ns] = deformNearEdge(
-          tp,
-          ts,
-          200,
-          800,
-          150,
-          600,
-          0,
-          500,
-          48,
-          0,
-          0,
-          0,
-          mode
-        );
+        const [np, ns] = deformNearEdge(tp, ts, nearGeometry, 0, 0, mode);
         assert.ok(Math.abs(np - tp * 800) < 1e-6);
         assert.ok(Math.abs(ns - ts * 600) < 1e-6);
 
-        const [fp, fs] = deformFarEdge(
-          tp,
-          ts,
-          200,
-          800,
-          150,
-          600,
-          0,
-          500,
-          48,
-          1920,
-          0,
-          0,
-          mode
-        );
+        const [fp, fs] = deformFarEdge(tp, ts, farGeometry, 0, 0, mode);
         assert.ok(Math.abs(fp - tp * 800) < 1e-6);
         assert.ok(Math.abs(fs - ts * 600) < 1e-6);
 
         // Mid-animation produces finite coordinates
-        const [mp, ms] = deformNearEdge(
-          tp,
-          ts,
-          200,
-          800,
-          150,
-          600,
-          0,
-          500,
-          48,
-          0,
-          1,
-          0.5,
-          mode
-        );
+        const [mp, ms] = deformNearEdge(tp, ts, nearGeometry, 1, 0.5, mode);
         assert.ok(Number.isFinite(mp) && Number.isFinite(ms));
 
-        const [mfp, mfs] = deformFarEdge(
-          tp,
-          ts,
-          200,
-          800,
-          150,
-          600,
-          0,
-          500,
-          48,
-          1920,
-          1,
-          0.5,
-          mode
-        );
+        const [mfp, mfs] = deformFarEdge(tp, ts, farGeometry, 1, 0.5, mode);
         assert.ok(Number.isFinite(mfp) && Number.isFinite(mfs));
       }
     }

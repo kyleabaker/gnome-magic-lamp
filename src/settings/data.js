@@ -86,12 +86,11 @@ export function createSettingsData(settings) {
           typeof v === 'boolean' ||
           typeof v === 'symbol' ||
           (typeof v === 'string' && v.trim() === '');
-        const num = isBlank ? NaN : Number(v);
-        const safe = Number.isFinite(num)
-          ? range
-            ? Math.max(range.min, Math.min(range.max, num))
-            : num
-          : DEFAULT_SETTINGS[prop];
+        const num = isBlank ? Number.NaN : Number(v);
+        let safe = DEFAULT_SETTINGS[prop];
+        if (Number.isFinite(num)) {
+          safe = range ? Math.max(range.min, Math.min(range.max, num)) : num;
+        }
         settings?.set_double?.(key, safe);
       },
     };

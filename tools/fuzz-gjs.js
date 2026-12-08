@@ -51,7 +51,7 @@ const HOSTILE_SCALARS = [
   -1e-9,
   1e-4,
   -1e-4,
-  NaN,
+  Number.NaN,
   Infinity,
   -Infinity,
   Number.MAX_VALUE,
@@ -67,7 +67,7 @@ const HOSTILE_SCALARS = [
   [],
   {
     valueOf() {
-      return NaN;
+      return Number.NaN;
     },
   },
 ];
@@ -182,7 +182,8 @@ for (let i = 0; i < 1000; i++) {
     {},
     {
       _delegate: { app: { get_id: () => null, get_pids: () => [-1, 0, 42] } },
-      get_transformed_position: () => (rng() < 0.2 ? [NaN, Infinity] : [x, y]),
+      get_transformed_position: () =>
+        rng() < 0.2 ? [Number.NaN, Infinity] : [x, y],
       get_width: () => w,
       get_height: () => h,
     },

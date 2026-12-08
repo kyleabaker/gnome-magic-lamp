@@ -13,8 +13,24 @@ if [[ ! "$UUID" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]]; then
   exit 1
 fi
 SCHEMA_ID=$(jq -er '."settings-schema"' metadata.json)
-jq -e '."shell-version" | (type == "array" and length > 0)' metadata.json >/dev/null
-jq -e '.version | (type == "number" and . >= 1)' metadata.json >/dev/null
+if ! jq -e '."shell-version" | (type == "array" and length > 0)' metadata.json >/dev/null; then
+  echo '[SMOKE][ERROR] metadata.json "shell-version" must be a non-empty array.' >&2
+  exit 1
+fi
+if ! jq -e '.version | (type == "number" and . >= 1 and floor == .)' metadata.json >/dev/null; then
+  echo '[SMOKE][ERROR] metadata.json "version" must be a positive integer (use "version-name" for semver strings).' >&2
+  exit 1
+fi
+if jq -e 'has("version-name")' metadata.json >/dev/null; then
+  VERSION_NAME=$(jq -er '."version-name" | strings' metadata.json 2>/dev/null) || {
+    echo '[SMOKE][ERROR] metadata.json "version-name" must be a string.' >&2
+    exit 1
+  }
+  if [[ ! "$VERSION_NAME" =~ ^[A-Za-z0-9.\ ]{1,16}$ ]] || [[ ! "$VERSION_NAME" =~ [A-Za-z0-9] ]]; then
+    echo "[SMOKE][ERROR] Invalid \"version-name\" in metadata.json: $VERSION_NAME" >&2
+    exit 1
+  fi
+fi
 
 echo "[SMOKE] Validating GSettings schema strictly..."
 TMP_SCHEMA_DIR=$(mktemp -d)

@@ -90,7 +90,33 @@ function toFiniteNumber(value, min = -Infinity) {
   }
   const num = Number(value);
   if (!Number.isFinite(num)) return 0;
-  return num < min ? min : num;
+  return Math.max(min, num);
+}
+
+/**
+ * Checks whether point `(x, y)` lies inside `monitor`'s rectangle.
+ *
+ * @param {{ x: number, y: number, width: number, height: number }} monitor - Monitor rectangle.
+ * @param {number} x - Global X coordinate.
+ * @param {number} y - Global Y coordinate.
+ * @param {boolean} [inclusive=false] - Whether far edges (`x + width`, `y + height`) are inclusive.
+ * @returns {boolean} True when `(x, y)` lies within `monitor`.
+ */
+function monitorContainsPoint(monitor, x, y, inclusive = false) {
+  if (inclusive) {
+    return (
+      x >= monitor.x &&
+      x <= monitor.x + monitor.width &&
+      y >= monitor.y &&
+      y <= monitor.y + monitor.height
+    );
+  }
+  return (
+    x >= monitor.x &&
+    x < monitor.x + monitor.width &&
+    y >= monitor.y &&
+    y < monitor.y + monitor.height
+  );
 }
 
 /**
@@ -104,20 +130,25 @@ function safeDenom(value) {
 }
 
 /**
+ * @typedef {object} DeformGeometry
+ * @property {number} winPrimary - Window origin along primary axis relative to window monitor.
+ * @property {number} winSizePrimary - Window size along primary axis.
+ * @property {number} winSecondary - Window origin along secondary axis relative to window monitor.
+ * @property {number} winSizeSecondary - Window size along secondary axis.
+ * @property {number} iconSizePrimary - Icon size along primary axis (0 when snapped to border).
+ * @property {number} iconSecondary - Icon origin along secondary axis relative to window monitor.
+ * @property {number} iconSizeSecondary - Icon size along secondary axis.
+ * @property {number} borderPrimary - Target monitor border offset along primary axis relative to window monitor.
+ */
+
+/**
  * Axis-agnostic Magic Lamp deformation math for near-edge dock sides (`LEFT` and `TOP`).
  * Primary axis is the axis perpendicular to the dock edge (`x` for LEFT, `y` for TOP);
  * secondary axis is parallel to the dock edge (`y` for LEFT, `x` for TOP).
  *
  * @param {number} texPrimary - Normalized vertex coordinate along the primary axis in [0, 1].
  * @param {number} texSecondary - Normalized vertex coordinate along the secondary axis in [0, 1].
- * @param {number} winPrimary - Window origin along primary axis relative to window monitor.
- * @param {number} winSizePrimary - Window size along primary axis.
- * @param {number} winSecondary - Window origin along secondary axis relative to window monitor.
- * @param {number} winSizeSecondary - Window size along secondary axis.
- * @param {number} iconSizePrimary - Icon size along primary axis (0 when snapped to border).
- * @param {number} iconSecondary - Icon origin along secondary axis relative to window monitor.
- * @param {number} iconSizeSecondary - Icon size along secondary axis.
- * @param {number} borderOffsetPrimary - Near border of icon monitor relative to window monitor.
+ * @param {DeformGeometry} geometry - Axis-mapped window, icon, and near-border geometry.
  * @param {number} k - Taper progress in [0, 1].
  * @param {number} j - Collapse progress in [0, 1].
  * @param {string} effectMode - Wave style (`'default'` or `'sine'`).
@@ -126,19 +157,22 @@ function safeDenom(value) {
 export function deformNearEdge(
   texPrimary,
   texSecondary,
-  winPrimary,
-  winSizePrimary,
-  winSecondary,
-  winSizeSecondary,
-  iconSizePrimary,
-  iconSecondary,
-  iconSizeSecondary,
-  borderOffsetPrimary,
+  geometry,
   k,
   j,
   effectMode
 ) {
-  const windowRelPrimary = winPrimary - borderOffsetPrimary;
+  const {
+    winPrimary,
+    winSizePrimary,
+    winSecondary,
+    winSizeSecondary,
+    iconSizePrimary,
+    iconSecondary,
+    iconSizeSecondary,
+    borderPrimary,
+  } = geometry;
+  const windowRelPrimary = winPrimary - borderPrimary;
   const span = safeDenom(
     winSizePrimary - iconSizePrimary + windowRelPrimary * k
   );
@@ -170,14 +204,7 @@ export function deformNearEdge(
  *
  * @param {number} texPrimary - Normalized vertex coordinate along the primary axis in [0, 1].
  * @param {number} texSecondary - Normalized vertex coordinate along the secondary axis in [0, 1].
- * @param {number} winPrimary - Window origin along primary axis relative to window monitor.
- * @param {number} winSizePrimary - Window size along primary axis.
- * @param {number} winSecondary - Window origin along secondary axis relative to window monitor.
- * @param {number} winSizeSecondary - Window size along secondary axis.
- * @param {number} iconSizePrimary - Icon size along primary axis (0 when snapped to border).
- * @param {number} iconSecondary - Icon origin along secondary axis relative to window monitor.
- * @param {number} iconSizeSecondary - Icon size along secondary axis.
- * @param {number} farBorderPrimary - Far border of icon monitor relative to window monitor.
+ * @param {DeformGeometry} geometry - Axis-mapped window, icon, and far-border geometry.
  * @param {number} k - Taper progress in [0, 1].
  * @param {number} j - Collapse progress in [0, 1].
  * @param {string} effectMode - Wave style (`'default'` or `'sine'`).
@@ -186,22 +213,25 @@ export function deformNearEdge(
 export function deformFarEdge(
   texPrimary,
   texSecondary,
-  winPrimary,
-  winSizePrimary,
-  winSecondary,
-  winSizeSecondary,
-  iconSizePrimary,
-  iconSecondary,
-  iconSizeSecondary,
-  farBorderPrimary,
+  geometry,
   k,
   j,
   effectMode
 ) {
+  const {
+    winPrimary,
+    winSizePrimary,
+    winSecondary,
+    winSizeSecondary,
+    iconSizePrimary,
+    iconSecondary,
+    iconSizeSecondary,
+    borderPrimary,
+  } = geometry;
   const expandSpan =
-    farBorderPrimary - iconSizePrimary - winPrimary - winSizePrimary;
+    borderPrimary - iconSizePrimary - winPrimary - winSizePrimary;
   const fullSpan = safeDenom(
-    farBorderPrimary - iconSizePrimary - winPrimary - expandSpan * (1 - k)
+    borderPrimary - iconSizePrimary - winPrimary - expandSpan * (1 - k)
   );
   const span = fullSpan - j * fullSpan;
 
@@ -218,11 +248,7 @@ export function deformFarEdge(
       texPrimary;
 
   const offsetPrimary =
-    farBorderPrimary -
-    iconSizePrimary -
-    winPrimary -
-    span -
-    expandSpan * (1 - k);
+    borderPrimary - iconSizePrimary - winPrimary - span - expandSpan * (1 - k);
   const offsetSecondary =
     (iconSecondary - winSecondary) * (p / fullSpan) * k +
     (iconSecondary - winSecondary) * j;
@@ -291,6 +317,16 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     this.iconPosition = null;
     this.toTheBorder = true;
     this._deformSide = null;
+    this._deformGeom = {
+      winPrimary: 0,
+      winSizePrimary: 0,
+      winSecondary: 0,
+      winSizeSecondary: 0,
+      iconSizePrimary: 0,
+      iconSecondary: 0,
+      iconSizeSecondary: 0,
+      borderPrimary: 0,
+    };
     this._originalParent = null;
     this._isDestroying = false;
     this._isDetaching = false;
@@ -437,49 +473,40 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   /**
+   * Resolves which monitor contains the explicit icon rectangle (preferring a
+   * half-open center hit, then an inclusive origin hit), falling back to `this.monitor`.
+   *
+   * @returns {{ x: number, y: number, width: number, height: number }}
+   */
+  _resolveIconMonitor() {
+    const monitors = Main.layoutManager?.monitors || [];
+    const iconCenterX = this.icon.x + this.icon.width / 2;
+    const iconCenterY = this.icon.y + this.icon.height / 2;
+
+    const match =
+      monitors.find((m) => monitorContainsPoint(m, iconCenterX, iconCenterY)) ??
+      monitors.find((m) =>
+        monitorContainsPoint(m, this.icon.x, this.icon.y, true)
+      );
+
+    if (match && (match.width !== 0 || match.height !== 0)) {
+      return match;
+    }
+    return this.monitor;
+  }
+
+  /**
    * Resolves the monitor hosting the target icon and converts icon coordinates
    * into the window monitor's local coordinate frame before determining the dock side.
    */
   _initializeIconPosition() {
     const hasExplicitIcon = this.icon.width > 0 || this.icon.height > 0;
-    if (!hasExplicitIcon) {
+    if (hasExplicitIcon) {
+      this.iconMonitor = this._resolveIconMonitor();
+    } else {
       this.icon.x = this.monitor.x + this.monitor.width / 2;
       this.icon.y = this.monitor.y + this.monitor.height;
       this.iconMonitor = this.monitor;
-    } else {
-      const iconCenterX = this.icon.x + this.icon.width / 2;
-      const iconCenterY = this.icon.y + this.icon.height / 2;
-      const monitors = Main.layoutManager?.monitors || [];
-
-      for (const monitor of monitors) {
-        if (
-          iconCenterX >= monitor.x &&
-          iconCenterX < monitor.x + monitor.width &&
-          iconCenterY >= monitor.y &&
-          iconCenterY < monitor.y + monitor.height
-        ) {
-          this.iconMonitor = monitor;
-          break;
-        }
-      }
-
-      if (this.iconMonitor.width === 0 && this.iconMonitor.height === 0) {
-        for (const monitor of monitors) {
-          if (
-            this.icon.x >= monitor.x &&
-            this.icon.x <= monitor.x + monitor.width &&
-            this.icon.y >= monitor.y &&
-            this.icon.y <= monitor.y + monitor.height
-          ) {
-            this.iconMonitor = monitor;
-            break;
-          }
-        }
-      }
-
-      if (this.iconMonitor.width === 0 && this.iconMonitor.height === 0) {
-        this.iconMonitor = this.monitor;
-      }
     }
 
     [this.icon.x, this.icon.y] = [
@@ -565,6 +592,65 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   /**
+   * Halts the active `Clutter.Timeline` and disconnects its frame and completion signals.
+   */
+  _stopTimeline() {
+    if (!this.timerId) return;
+
+    this.timerId.stop(); // Ensure timeline halts immediately
+    const timer = this.timerId;
+    this.timerId = null;
+
+    if (this.newFrameEvent) {
+      timer.disconnect(this.newFrameEvent);
+      this.newFrameEvent = null;
+    }
+    if (this.completedEvent) {
+      timer.disconnect(this.completedEvent);
+      this.completedEvent = null;
+    }
+  }
+
+  /**
+   * Restores `actor` from `Main.uiGroup` back to its original parent container,
+   * falling back to `global.window_group` if reparenting throws.
+   *
+   * @param {Clutter.Actor} actor - Animated window actor.
+   */
+  _restoreActorParent(actor) {
+    const originalParent = this._originalParent;
+    this._originalParent = null;
+
+    if (
+      this._actorDestroyed ||
+      !originalParent ||
+      originalParent === Main.uiGroup
+    ) {
+      return;
+    }
+
+    if (
+      actor.get_parent() !== Main.uiGroup ||
+      typeof originalParent.add_child !== 'function'
+    ) {
+      return;
+    }
+
+    try {
+      Main.uiGroup.remove_child(actor);
+      originalParent.add_child(actor);
+    } catch (e) {
+      if (!actor.get_parent?.()) {
+        global.window_group?.add_child?.(actor);
+      }
+      logger.warn(
+        this.ENABLE_LOGGING,
+        `[destroy] Failed to restore original parent: ${e?.message ?? e}`
+      );
+    }
+  }
+
+  /**
    * Idempotently halts the timeline, disconnects all signal handlers, restores
    * the actor's original parent container, removes the effect, invokes `destroy_actor`
    * at most once, and releases external object references.
@@ -580,55 +666,17 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       this._monitorsChangedId = null;
     }
 
-    if (this.timerId) {
-      this.timerId.stop(); // Ensure timeline halts immediately
-      const timer = this.timerId;
-      this.timerId = null;
-
-      if (this.newFrameEvent) {
-        timer.disconnect(this.newFrameEvent);
-        this.newFrameEvent = null;
-      }
-      if (this.completedEvent) {
-        timer.disconnect(this.completedEvent);
-        this.completedEvent = null;
-      }
-    }
+    this._stopTimeline();
 
     const actor = this.get_actor();
     if (actor) {
-      if (this._actorDestroyId) {
-        if (!this._actorDestroyed) actor.disconnect?.(this._actorDestroyId);
-        this._actorDestroyId = null;
+      if (this._actorDestroyId && !this._actorDestroyed) {
+        actor.disconnect?.(this._actorDestroyId);
       }
+      this._actorDestroyId = null;
 
       // Restore original parent safely before removing the effect
-      if (
-        !this._actorDestroyed &&
-        this._originalParent &&
-        this._originalParent !== Main.uiGroup
-      ) {
-        if (
-          actor.get_parent() === Main.uiGroup &&
-          typeof this._originalParent.add_child === 'function'
-        ) {
-          try {
-            Main.uiGroup.remove_child(actor);
-            this._originalParent.add_child(actor);
-          } catch (e) {
-            if (!actor.get_parent?.()) {
-              global.window_group?.add_child?.(actor);
-            }
-            logger.warn(
-              this.ENABLE_LOGGING,
-              `[destroy] Failed to restore original parent: ${e?.message ?? e}`
-            );
-          }
-        }
-        this._originalParent = null;
-      } else if (this._actorDestroyed) {
-        this._originalParent = null;
-      }
+      this._restoreActorParent(actor);
 
       if (!this._isDetaching) {
         actor.remove_effect(this);
@@ -639,6 +687,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       }
     }
 
+    this._originalParent = null;
     this.settingsData = null;
     this.monitor = null;
     this.iconMonitor = null;
@@ -763,6 +812,44 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
   }
 
   /**
+   * Populates the reusable horizontal primary-axis geometry buffer (for `LEFT`/`RIGHT`).
+   *
+   * @param {number} borderPrimary - Border offset along `x` relative to window monitor.
+   * @returns {DeformGeometry}
+   */
+  _fillHorizontalGeom(borderPrimary) {
+    const g = this._deformGeom;
+    g.winPrimary = this.window.x;
+    g.winSizePrimary = this.window.width;
+    g.winSecondary = this.window.y;
+    g.winSizeSecondary = this.window.height;
+    g.iconSizePrimary = this.icon.width;
+    g.iconSecondary = this.icon.y;
+    g.iconSizeSecondary = this.icon.height;
+    g.borderPrimary = borderPrimary;
+    return g;
+  }
+
+  /**
+   * Populates the reusable vertical primary-axis geometry buffer (for `TOP`/`BOTTOM`).
+   *
+   * @param {number} borderPrimary - Border offset along `y` relative to window monitor.
+   * @returns {DeformGeometry}
+   */
+  _fillVerticalGeom(borderPrimary) {
+    const g = this._deformGeom;
+    g.winPrimary = this.window.y;
+    g.winSizePrimary = this.window.height;
+    g.winSecondary = this.window.x;
+    g.winSizeSecondary = this.window.width;
+    g.iconSizePrimary = this.icon.height;
+    g.iconSecondary = this.icon.x;
+    g.iconSizeSecondary = this.icon.width;
+    g.borderPrimary = borderPrimary;
+    return g;
+  }
+
+  /**
    * Deforms vertex `v` toward a dock icon on the left monitor edge.
    *
    * @param {Clutter.Vertex} v - Vertex to mutate.
@@ -773,14 +860,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     const [outX, outY] = deformNearEdge(
       v.tx,
       v.ty,
-      this.window.x,
-      this.window.width,
-      this.window.y,
-      this.window.height,
-      this.icon.width,
-      this.icon.y,
-      this.icon.height,
-      this.iconMonitor.x - this.monitor.x,
+      this._fillHorizontalGeom(this.iconMonitor.x - this.monitor.x),
       this.k,
       this.j,
       this.EFFECT
@@ -800,14 +880,7 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     const [outY, outX] = deformNearEdge(
       v.ty,
       v.tx,
-      this.window.y,
-      this.window.height,
-      this.window.x,
-      this.window.width,
-      this.icon.height,
-      this.icon.x,
-      this.icon.width,
-      this.iconMonitor.y - this.monitor.y,
+      this._fillVerticalGeom(this.iconMonitor.y - this.monitor.y),
       this.k,
       this.j,
       this.EFFECT
@@ -827,14 +900,9 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     const [outX, outY] = deformFarEdge(
       v.tx,
       v.ty,
-      this.window.x,
-      this.window.width,
-      this.window.y,
-      this.window.height,
-      this.icon.width,
-      this.icon.y,
-      this.icon.height,
-      this.iconMonitor.x + this.iconMonitor.width - this.monitor.x,
+      this._fillHorizontalGeom(
+        this.iconMonitor.x + this.iconMonitor.width - this.monitor.x
+      ),
       this.k,
       this.j,
       this.EFFECT
@@ -854,14 +922,9 @@ export class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
     const [outY, outX] = deformFarEdge(
       v.ty,
       v.tx,
-      this.window.y,
-      this.window.height,
-      this.window.x,
-      this.window.width,
-      this.icon.height,
-      this.icon.x,
-      this.icon.width,
-      this.iconMonitor.y + this.iconMonitor.height - this.monitor.y,
+      this._fillVerticalGeom(
+        this.iconMonitor.y + this.iconMonitor.height - this.monitor.y
+      ),
       this.k,
       this.j,
       this.EFFECT
