@@ -114,16 +114,19 @@ export class MockTimeline extends SignalEmitter {
 }
 
 export class MockDeformEffect {
+  _actor = null;
+  _tiles = [1, 1];
+  invalidated = 0;
+
   constructor(...args) {
-    this._actor = null;
-    this._tiles = [1, 1];
-    this.invalidated = 0;
     if (typeof this._init === 'function') {
       this._init(...args);
     }
   }
 
-  _init() {}
+  _init() {
+    // Intentional no-op base hook for GObject subclass super._init() calls.
+  }
 
   vfunc_set_actor(actor) {
     this._actor = actor;
@@ -362,7 +365,7 @@ globalThis.__GJS_MOCKS__ = {
   Shell: {
     ActionMode: {
       NONE: 0,
-      NORMAL: 1 << 0,
+      NORMAL: 1,
       OVERVIEW: 1 << 1,
       LOCK_SCREEN: 1 << 2,
       UNLOCK_SCREEN: 1 << 3,
@@ -409,17 +412,17 @@ globalThis.__GJS_MOCKS__ = {
         this.packedStart.push(widget);
       }
 
-      *[Symbol.iterator]() {}
+      *[Symbol.iterator]() {
+        // Empty mock container yields no child widgets.
+      }
     },
     PreferencesPage: class PreferencesPage {
       static new() {
         return new PreferencesPage();
       }
 
-      constructor() {
-        this.title = '';
-        this.groups = [];
-      }
+      title = '';
+      groups = [];
 
       set_title(title) {
         this.title = title;

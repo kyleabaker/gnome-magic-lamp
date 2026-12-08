@@ -30,8 +30,45 @@ import { logger } from './logger.js';
  * gracefully with diagnostic warnings rather than throwing uncaught exceptions.
  */
 
-const MINIMIZE_CALLER_RE =
-  /(?:^|\n)(?:_(?:un)?minimizeWindow@|\s+at\s+(?:[^\s(]+\.)?_(?:un)?minimizeWindow(?:\s|\())/;
+const MINIMIZE_CALLER_NAMES = new Set(['_minimizeWindow', '_unminimizeWindow']);
+const V8_STACK_FRAME_RE = /^[ \t]+at[ \t]+([^\s(]+)(?:[ \t\r(]|$)/;
+
+/**
+ * Checks whether a single stack trace line corresponds to an exact
+ * `_minimizeWindow` or `_unminimizeWindow` call frame in either
+ * SpiderMonkey (`fn@...`) or V8 (`at [Obj.]fn (...)`) format.
+ *
+ * @param {string} line - Single line from `Error.prototype.stack`.
+ * @returns {boolean} True when the line is a minimize/unminimize caller frame.
+ */
+function isMinimizeCallerLine(line) {
+  if (
+    line.startsWith('_minimizeWindow@') ||
+    line.startsWith('_unminimizeWindow@')
+  ) {
+    return true;
+  }
+
+  const match = V8_STACK_FRAME_RE.exec(line);
+  if (!match) return false;
+
+  const caller = match[1];
+  const dotIndex = caller.lastIndexOf('.');
+  if (dotIndex === 0) return false;
+  const fnName = dotIndex > 0 ? caller.slice(dotIndex + 1) : caller;
+  return MINIMIZE_CALLER_NAMES.has(fnName);
+}
+
+/**
+ * Checks whether an `Error.prototype.stack` string contains a frame for
+ * `_minimizeWindow` or `_unminimizeWindow`.
+ *
+ * @param {string} stack - Stack trace text.
+ * @returns {boolean} True when a minimize/unminimize caller frame is present.
+ */
+function isMinimizeCallerStack(stack) {
+  return stack.split('\n').some(isMinimizeCallerLine);
+}
 
 const COMPLETION_METHODS = Object.freeze([
   'completed_minimize',
@@ -80,7 +117,7 @@ export function patchWindowManagerHooks(wm, isLoggingEnabled = false) {
     const wrappedShouldAnimateActor = (actor, types) => {
       if (wrappedShouldAnimateActor._active) {
         const stack = new Error().stack;
-        if (stack && MINIMIZE_CALLER_RE.test(stack)) {
+        if (stack && isMinimizeCallerStack(stack)) {
           return false;
         }
       }
@@ -237,6 +274,82 @@ export function isPrivilegedModalActive(main, actionModes) {
 }
 
 /**
+ * Triggers `dash._redisplay()` only when the dash container currently has no children.
+ *
+ * @param {object} dash - `Main.overview.dash` instance.
+ * @param {object} dashBox - Dash child container (`_box` or `_dashContainer`).
+ * @param {boolean} isLoggingEnabled - Whether diagnostic logging is enabled.
+ */
+function ensureDashPopulated(dash, dashBox, isLoggingEnabled) {
+  try {
+    if ((dashBox.get_children()?.length ?? 0) === 0) {
+      dash._redisplay?.();
+    }
+  } catch (e) {
+    logger.warn(
+      isLoggingEnabled,
+      `[shellCompat] Dash redisplay failed: ${e?.message ?? e}`
+    );
+  }
+}
+
+/**
+ * Extracts a validated, allocated screen rectangle from a Dash icon actor.
+ *
+ * @param {object} dashElement - Candidate Dash icon element.
+ * @returns {{ x: number, y: number, width: number, height: number } | null}
+ */
+function getAllocatedDashRect(dashElement) {
+  const pos = dashElement.get_transformed_position?.();
+  if (!Array.isArray(pos) || pos.length < 2) return null;
+
+  const [x, y] = pos;
+  const width = dashElement.get_width?.() ?? 0;
+  const height = dashElement.get_height?.() ?? 0;
+  const hasValidOrigin =
+    x !== 0 ||
+    y !== 0 ||
+    (typeof dashElement.has_allocation === 'function' &&
+      Boolean(dashElement.has_allocation()));
+
+  if (
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    hasValidOrigin &&
+    width > 0 &&
+    height > 0
+  ) {
+    return { x, y, width, height };
+  }
+
+  return null;
+}
+
+/**
+ * Returns `dashElement`'s allocated rectangle when it matches `windowAppId` or `pid`.
+ *
+ * @param {object} dashElement - Candidate Dash icon element.
+ * @param {string | null | undefined} windowAppId - Resolved desktop app ID.
+ * @param {number} pid - Validated positive integer PID, or `0` if unavailable.
+ * @returns {{ x: number, y: number, width: number, height: number } | null}
+ */
+function getDashIconRectForWindow(dashElement, windowAppId, pid) {
+  const app =
+    dashElement?._delegate?.app ??
+    dashElement?.child?._delegate?.app ??
+    dashElement?.child?.app ??
+    dashElement?.app;
+  const appId = app?.get_id?.();
+
+  const matches =
+    (windowAppId && appId === windowAppId) ||
+    (pid && app?.get_pids?.()?.includes?.(pid));
+  if (!matches) return null;
+
+  return getAllocatedDashRect(dashElement);
+}
+
+/**
  * Resolves the screen rectangle of the GNOME Shell Dash icon associated with `metaWindow`.
  * Probes private dash internals (`_box` / `_dashContainer`, `_redisplay`, `_delegate.app`)
  * defensively and returns `null` when unavailable or unallocated.
@@ -265,16 +378,7 @@ export function findDashIconForWindow(
     return null;
   }
 
-  try {
-    if ((dashBox.get_children()?.length ?? 0) === 0) {
-      dash._redisplay?.();
-    }
-  } catch (e) {
-    logger.warn(
-      isLoggingEnabled,
-      `[shellCompat] Dash redisplay failed: ${e?.message ?? e}`
-    );
-  }
+  ensureDashPopulated(dash, dashBox, isLoggingEnabled);
 
   const windowApp = windowTracker?.get_window_app?.(metaWindow);
   const windowAppId = windowApp?.get_id?.();
@@ -284,39 +388,8 @@ export function findDashIconForWindow(
 
   const dashChildren = dashBox.get_children() || [];
   for (const dashElement of dashChildren) {
-    const app =
-      dashElement?._delegate?.app ??
-      dashElement?.child?._delegate?.app ??
-      dashElement?.child?.app ??
-      dashElement?.app;
-    const appId = app?.get_id?.();
-
-    if (
-      (windowAppId && appId === windowAppId) ||
-      (pid && app?.get_pids?.()?.includes?.(pid))
-    ) {
-      const pos = dashElement.get_transformed_position?.();
-      if (Array.isArray(pos) && pos.length >= 2) {
-        const [x, y] = pos;
-        const width = dashElement.get_width?.() ?? 0;
-        const height = dashElement.get_height?.() ?? 0;
-        const hasValidOrigin =
-          x !== 0 ||
-          y !== 0 ||
-          (typeof dashElement.has_allocation === 'function' &&
-            Boolean(dashElement.has_allocation()));
-
-        if (
-          Number.isFinite(x) &&
-          Number.isFinite(y) &&
-          hasValidOrigin &&
-          width > 0 &&
-          height > 0
-        ) {
-          return { x, y, width, height };
-        }
-      }
-    }
+    const rect = getDashIconRectForWindow(dashElement, windowAppId, pid);
+    if (rect) return rect;
   }
 
   return null;

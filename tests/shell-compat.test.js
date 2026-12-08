@@ -109,10 +109,24 @@ test('shellCompat: patchWindowManagerHooks preserves `this` binding and stack-ba
   function my_minimizeWindowHelper() {
     return wm._shouldAnimateActor('actorD', ['map']);
   }
+  const fakeWindowManager = {
+    _minimizeWindow() {
+      return wm._shouldAnimateActor('actorE', ['minimize']);
+    },
+    _unminimizeWindow() {
+      return wm._shouldAnimateActor('actorF', ['unminimize']);
+    },
+    other_minimizeWindow() {
+      return wm._shouldAnimateActor('actorG', ['map']);
+    },
+  };
   assert.equal(_minimizeWindow(), false);
   assert.equal(_unminimizeWindow(), false);
+  assert.equal(fakeWindowManager._minimizeWindow(), false);
+  assert.equal(fakeWindowManager._unminimizeWindow(), false);
   // Substring caller name must NOT falsely trigger suppression (MED-02)
   assert.equal(my_minimizeWindowHelper(), true);
+  assert.equal(fakeWindowManager.other_minimizeWindow(), true);
 
   // Restore restores exact original functions
   restoreWindowManagerHooks(wm);

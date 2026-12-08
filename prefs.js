@@ -74,9 +74,7 @@ export default class Prefs extends ExtensionPreferences {
       settings,
       'duration',
       settingsData.DURATION,
-      SETTING_RANGES.DURATION.min,
-      SETTING_RANGES.DURATION.max,
-      0
+      SETTING_RANGES.DURATION
     );
     const easeOutSwitch = this.addSwitchRow(
       group1,
@@ -96,9 +94,7 @@ export default class Prefs extends ExtensionPreferences {
       settings,
       'x-tiles',
       settingsData.X_TILES,
-      SETTING_RANGES.X_TILES.min,
-      SETTING_RANGES.X_TILES.max,
-      0
+      SETTING_RANGES.X_TILES
     );
     const yTilesSlider = this.addSlider(
       group2,
@@ -106,9 +102,7 @@ export default class Prefs extends ExtensionPreferences {
       settings,
       'y-tiles',
       settingsData.Y_TILES,
-      SETTING_RANGES.Y_TILES.min,
-      SETTING_RANGES.Y_TILES.max,
-      0
+      SETTING_RANGES.Y_TILES
     );
     page.add(group2);
 
@@ -127,7 +121,7 @@ export default class Prefs extends ExtensionPreferences {
 
     const syncEffectFromSettings = () => {
       const effectIndex = EFFECT_OPTIONS.indexOf(settingsData.EFFECT.get());
-      const resolvedIndex = effectIndex >= 0 ? effectIndex : 0;
+      const resolvedIndex = Math.max(0, effectIndex);
       if (effectComboRow.get_selected() !== resolvedIndex) {
         effectComboRow.set_selected(resolvedIndex);
       }
@@ -264,9 +258,7 @@ export default class Prefs extends ExtensionPreferences {
    * @param {Gio.Settings} settings - Extension GSettings instance.
    * @param {string} key - GSettings key name.
    * @param {{ get: Function, set: Function }} settingAccessor - Fallback settings accessor.
-   * @param {number} lower - Lower bound.
-   * @param {number} upper - Upper bound.
-   * @param {number} decimalDigits - Number of displayed decimal digits.
+   * @param {{ min: number, max: number, digits?: number }} options - Slider bounds and displayed decimal digits (defaults to `0`).
    * @returns {Gtk.Scale} Created scale widget.
    */
   addSlider(
@@ -275,9 +267,7 @@ export default class Prefs extends ExtensionPreferences {
     settings,
     key,
     settingAccessor,
-    lower,
-    upper,
-    decimalDigits
+    { min: lower, max: upper, digits: decimalDigits = 0 }
   ) {
     const adjustment = new Gtk.Adjustment({
       lower,
@@ -329,7 +319,7 @@ export default class Prefs extends ExtensionPreferences {
     });
 
     const currentIndex = values.indexOf(settingAccessor.get());
-    row.set_selected(currentIndex >= 0 ? currentIndex : 0);
+    row.set_selected(Math.max(0, currentIndex));
 
     row.connect('notify::selected', () => {
       const selected = values[row.get_selected()];

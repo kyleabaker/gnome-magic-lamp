@@ -119,7 +119,7 @@ export default class GnomeMagicLampExtension extends Extension {
       });
 
       if (this._activeEffects) {
-        for (const effect of [...this._activeEffects]) {
+        for (const effect of this._activeEffects) {
           try {
             effect._skipMetaUnminimize = true;
             effect.destroy();

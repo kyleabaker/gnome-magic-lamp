@@ -31,7 +31,7 @@
  */
 export function easeOutCubic(t, isEnabled) {
   if (!Number.isFinite(t)) return 0;
-  const clamped = t < 0 ? 0 : t > 1 ? 1 : t;
+  const clamped = Math.max(0, Math.min(1, t));
   if (!isEnabled) return clamped;
   const inv = 1 - clamped;
   return 1 - inv * inv * inv;
