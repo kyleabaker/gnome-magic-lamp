@@ -29,6 +29,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { AbstractCommonMagicLampEffect } from '../abstract/common.js';
 import { easeOutCubic } from '../utils/common.js';
+import { formatWindowTag, logger } from '../utils/logger.js';
 import { completeWindowManagerUnminimize } from '../utils/shellCompat.js';
 
 /**
@@ -69,10 +70,21 @@ export class MagicLampUnminimizeEffect extends AbstractCommonMagicLampEffect {
       actor?.meta_window &&
       Boolean(actor.meta_window.minimized)
     ) {
+      if (this.ENABLE_LOGGING) {
+        logger.log(
+          true,
+          `${this._logPrefix()}destroy_actor calling meta_window.unminimize() win=${formatWindowTag(actor)}`
+        );
+      }
       actor.meta_window.unminimize();
     }
 
-    completeWindowManagerUnminimize(Main.wm, actor);
+    completeWindowManagerUnminimize(
+      Main.wm,
+      actor,
+      this.ENABLE_LOGGING,
+      this._traceId
+    );
   }
 
   /**
