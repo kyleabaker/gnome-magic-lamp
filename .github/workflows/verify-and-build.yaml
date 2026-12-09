@@ -9,7 +9,7 @@ on:
         type: number
         default: 5
       install_gnome_shell:
-        description: Force installing gnome-shell (auto-enabled only if smoke-test needs it)
+        description: Force installing gnome-shell (auto-enabled only if smoke-test or tests need it)
         required: false
         type: boolean
         default: false
@@ -48,11 +48,45 @@ jobs:
         run: |
           sudo apt-get update
           PKGS=(jq libglib2.0-bin zip gjs)
+
+          TEST_SCRIPTS=$(node -e 'const s = require("./package.json").scripts || {}; console.log([s.test, s["test:fuzz"]].filter(Boolean).join("\n"));')
+          TEST_DIRS=()
+          for d in tests test; do
+            [[ -d "$d" ]] && TEST_DIRS+=("$d")
+          done
+          SEARCH_DIRS=("${TEST_DIRS[@]}")
+          [[ -d src ]] && SEARCH_DIRS+=(src)
+
+          NEED_SHELL=false
           if [[ "${{ inputs.install_gnome_shell }}" == "true" ]] || \
-             ( [[ -x ./tools/smoke-test ]] && grep -qE 'gnome-shell|gnome-extensions' ./tools/smoke-test ); then
-            PKGS+=(gnome-shell)
+             ( [[ -x ./tools/smoke-test ]] && grep -qE '\b(gnome-shell|gnome-extensions)\b' ./tools/smoke-test ); then
+            NEED_SHELL=true
+          elif echo "$TEST_SCRIPTS" | grep -qw gjs && (( ${#TEST_DIRS[@]} > 0 )) && \
+               grep -rqE '(gi://|imports\.gi\.)(Shell|St)\b' "${TEST_DIRS[@]}"; then
+            NEED_SHELL=true
           fi
+
+          if [[ "$NEED_SHELL" == "true" ]]; then
+            PKGS+=(gnome-shell)
+          elif echo "$TEST_SCRIPTS" | grep -qw gjs && (( ${#SEARCH_DIRS[@]} > 0 )) && \
+               grep -rqE '(gi://|imports\.gi\.)(Meta|Clutter|Cogl|Mtk)\b' "${SEARCH_DIRS[@]}"; then
+            MUTTER_GIR=$(apt-cache pkgnames gir1.2-mutter- | grep -E '^gir1\.2-mutter-[0-9]+$' | sort -V | tail -n1 || true)
+            if [[ -n "$MUTTER_GIR" ]]; then
+              PKGS+=("$MUTTER_GIR")
+            fi
+          fi
+
           sudo apt-get install -y --no-install-recommends "${PKGS[@]}"
+
+          shopt -s nullglob
+          TYPELIB_DIRS=()
+          for d in /usr/lib/*-linux-gnu/mutter-* /usr/lib/*-linux-gnu/gnome-shell /usr/lib/gnome-shell; do
+            [[ -d "$d" ]] && TYPELIB_DIRS+=("$d")
+          done
+          if (( ${#TYPELIB_DIRS[@]} > 0 )); then
+            EXTRA_PATH=$(IFS=:; echo "${TYPELIB_DIRS[*]}")
+            echo "GI_TYPELIB_PATH=${EXTRA_PATH}${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}" >> "$GITHUB_ENV"
+          fi
 
       - name: Install NPM Dependencies
         run: npm ci --ignore-scripts
