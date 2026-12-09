@@ -6,5 +6,6 @@
   "shell-version": ["49", "50", "51"],
   "url": "https://github.com/kyleabaker/gnome-magic-lamp",
   "uuid": "gnome-magic-lamp@kyleabaker.github.com",
+  "version": 1,
   "version-name": "1.0.4"
 }
