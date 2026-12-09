@@ -5,10 +5,14 @@ set -euo pipefail
 set -x
 
 # Update npm packages
-ncu -u
+npm update --ignore-scripts
+npm audit fix --ignore-scripts
 
-# Update dependencies without running untrusted lifecycle scripts
+# Upgrade package.json version constraints via local npm-check-updates
+npx --no-install ncu -u
+
+# Install updated dependencies
 npm install --ignore-scripts
 
-# Clean code
+# Format code
 npm run format

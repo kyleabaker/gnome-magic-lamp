@@ -3,7 +3,7 @@ name: Build and Release Extension
 on:
   push:
     tags:
-      - 'v*' # Triggers whenever you push a tag starting with 'v'
+      - 'v*'
 
 permissions:
   contents: read
@@ -19,31 +19,39 @@ jobs:
       contents: write
       actions: read
     steps:
-      - name: Download Verified Build Artifact
+      - name: Download and Verify Build Artifact
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
+          ARTIFACT_NAME: ${{ needs.verify.outputs.artifact_name }}
           UUID: ${{ needs.verify.outputs.uuid }}
         run: |
-          [[ "$UUID" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]]
+          [[ "$UUID" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
           mkdir -p dist
           gh run download "$RUN_ID" \
             --repo "$GITHUB_REPOSITORY" \
-            --name gnome-magic-lamp-build \
+            --name "$ARTIFACT_NAME" \
             --dir dist
-          test -f "dist/${UUID}.zip"
+          (cd dist && sha256sum -c "${UUID}.zip.sha256")
 
       - name: Create GitHub Release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
           UUID: ${{ needs.verify.outputs.uuid }}
           VERSION: ${{ needs.verify.outputs.version }}
-          TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" "dist/${UUID}.zip" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Release ${TAG} (v${VERSION})" \
-            --notes "Automated build for version ${VERSION}.
+          cat <<EOF > release-notes.md
+          Automated build for version ${VERSION}.
 
           Install via:
-          \`gnome-extensions install --force ${UUID}.zip\`"
+          \`\`\`bash
+          gnome-extensions install --force ${UUID}.zip
+          \`\`\`
+          EOF
+          gh release create "$TAG_NAME" \
+            "dist/${UUID}.zip" \
+            "dist/${UUID}.zip.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Release ${TAG_NAME}" \
+            --notes-file release-notes.md
