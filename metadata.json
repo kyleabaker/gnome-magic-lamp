@@ -1,10 +1,10 @@
 {
   "name": "Magic Lamp",
   "description": "Magic Lamp is a window minimize and unminimize animation effect for GNOME Shell inspired by Compiz.\n\nNB:\nIn case of an update error, please log out and log back in to restart GNOME Shell.",
-  "url": "https://github.com/kyleabaker/gnome-magic-lamp",
-  "uuid": "gnome-magic-lamp@kyleabaker.github.com",
+  "gettext-domain": "gnome-magic-lamp",
   "settings-schema": "org.gnome.shell.extensions.com.github.kyleabaker.gnome-magic-lamp",
   "shell-version": ["49", "50", "51"],
-  "version": 2,
+  "url": "https://github.com/kyleabaker/gnome-magic-lamp",
+  "uuid": "gnome-magic-lamp@kyleabaker.github.com",
   "version-name": "1.0.4"
 }
